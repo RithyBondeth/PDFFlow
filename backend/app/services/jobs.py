@@ -9,12 +9,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.errors import ExpiredError, NotFoundError, ValidationError
+from app.core.errors import (
+    ConflictError,
+    ExpiredError,
+    NotFoundError,
+    UnsupportedFileTypeError,
+    ValidationError,
+)
 from app.core.time import ensure_utc
 from app.core.time import now as utc_now
 from app.models.file_record import FileRecord
 from app.models.job import Job, JobStatus
-from app.services import events, job_secrets, operations, validation
+from app.schemas.job import UploadResponse
+from app.services import events, job_secrets, operations, storage, uploads, validation
 
 
 def _now() -> datetime:
@@ -130,6 +137,62 @@ def create_job(
 
     events.publish(job.id, events.JOB_CREATED, {"id": str(job.id), "status": "pending"})
     return job
+
+
+def continue_job(db: Session, job_id: uuid.UUID) -> UploadResponse:
+    """Promote a completed PDF result into a new upload so another tool can run on it.
+
+    Copies the processed output into ``uploads`` rather than moving it, so the
+    original download link keeps working until its TTL expires and the next job
+    can delete its own input copy on completion without breaking the first job.
+    """
+    job = get_job(db, job_id)
+
+    if job.status == JobStatus.failed:
+        raise ConflictError("This job failed, so there is no result to continue with.")
+    if job.status != JobStatus.completed or not job.output_stored_name:
+        raise ConflictError("This job is still processing.")
+    if job.is_expired:
+        raise ExpiredError("This result has expired and was deleted.")
+
+    source = storage.open_for_read("processed", job.output_stored_name)
+    if source.suffix.lower() != ".pdf":
+        raise ValidationError("Only PDF results can be continued in another tool.")
+
+    with source.open("rb") as fh:
+        header = fh.read(validation.SNIFF_BYTES)
+        try:
+            kind = validation.classify(source.name, header, allowed={"pdf"})
+        except UnsupportedFileTypeError as exc:
+            raise ValidationError(
+                "Only PDF results can be continued in another tool."
+            ) from exc
+        fh.seek(0)
+        stored_name, size = storage.save_stream(fh, extension=kind.extension)
+
+    stored_path = storage.resolve("uploads", stored_name)
+    try:
+        page_count, encrypted = uploads.inspect_stored_file(stored_path, kind)
+        record = FileRecord(
+            original_name=validation.safe_display_name(
+                job.output_filename, fallback=f"pdfflow-{job.operation}.pdf"
+            ),
+            stored_name=stored_name,
+            size=size,
+            mime_type=kind.mime_type,
+            page_count=page_count,
+            encrypted=encrypted,
+            expires_at=_now() + timedelta(minutes=settings.file_ttl_minutes),
+        )
+        db.add(record)
+        db.commit()
+    except Exception:
+        db.rollback()
+        storage.delete("uploads", stored_name)
+        raise
+
+    db.refresh(record)
+    return uploads.build_upload_response([record])
 
 
 def mark_processing(db: Session, job: Job) -> None:

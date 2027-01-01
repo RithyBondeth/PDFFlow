@@ -29,6 +29,8 @@ export interface Operation {
   minFiles: number
   outputExtension: string
   implemented: boolean
+  /** True when the tool accepts multiple files and returns a ZIP in batch mode. */
+  batch?: boolean
   /** True for tools that only take password-protected PDFs (Unlock). */
   requiresEncrypted?: boolean
   /** Whether the order of the input files changes the result. */

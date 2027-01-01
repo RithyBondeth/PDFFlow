@@ -33,6 +33,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libreoffice-impress \
         fonts-dejavu-core \
         fonts-liberation \
+        ocrmypdf \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-fra \
+        tesseract-ocr-deu \
+        tesseract-ocr-spa \
+        tesseract-ocr-khm \
     && rm -rf /var/lib/apt/lists/*
 COPY backend /app
 COPY database /database

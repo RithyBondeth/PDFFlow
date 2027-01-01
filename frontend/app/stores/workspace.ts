@@ -13,6 +13,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const options = ref<Record<string, unknown>>({})
   const jobId = ref<string | null>(null)
   const error = ref<string | null>(null)
+  const chain = ref<string[]>([])
   // The browser's own copy of each upload, keyed by server file id, so pages
   // can be previewed locally without asking the server for anything. Held as
   // a plain Map: File objects gain nothing from being made reactive.
@@ -30,22 +31,49 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       : null,
   )
 
+  function pairLocalFiles(uploaded: UploadedFile[], local: File[]) {
+    localFiles.value = new Map(
+      local.length === uploaded.length
+        ? uploaded.map((file, index) => [file.id, local[index]!] as const)
+        : [],
+    )
+  }
+
   /**
    * `local` is the list that was sent to /upload. The API answers in the same
    * order, which is what lets each server id be paired with its source File.
    */
   function setUpload(uploaded: UploadedFile[], available: Operation[], local: File[] = []) {
     files.value = uploaded
-    localFiles.value = new Map(
-      local.length === uploaded.length
-        ? uploaded.map((file, index) => [file.id, local[index]!] as const)
-        : [],
-    )
+    pairLocalFiles(uploaded, local)
     operations.value = available
     selectedOperation.value = null
     options.value = {}
     jobId.value = null
     error.value = null
+    chain.value = []
+  }
+
+  /**
+   * Replaces the active file with a completed job's promoted result so the user
+   * can immediately pick the next tool without downloading and re-uploading.
+   */
+  function continueWith(
+    uploaded: UploadedFile[],
+    available: Operation[],
+    previousOperationName: string,
+    local: File[] = [],
+  ) {
+    files.value = uploaded
+    pairLocalFiles(uploaded, local)
+    operations.value = available
+    selectedOperation.value = null
+    options.value = {}
+    jobId.value = null
+    error.value = null
+    if (previousOperationName) {
+      chain.value = [...chain.value, previousOperationName]
+    }
   }
 
   function removeFile(id: string) {
@@ -85,6 +113,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     options.value = {}
     jobId.value = null
     error.value = null
+    chain.value = []
   }
 
   return {
@@ -94,10 +123,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     options,
     jobId,
     error,
+    chain,
     hasFiles,
     totalSize,
     expiresAt,
     setUpload,
+    continueWith,
     localFile,
     removeFile,
     reorder,

@@ -61,13 +61,19 @@ There are no accounts, session cookies, analytics, or advertising trackers. Uplo
 | **Office to PDF**  | Convert DOCX, XLSX and PPTX with LibreOffice                              | PDF    |
 | **Images to PDF**  | Turn JPG, PNG and WEBP images into one PDF                                | PDF    |
 | **PDF to Images**  | Render pages as PNG, JPEG or WEBP at 72, 150 or 300 DPI                   | ZIP    |
-| **Protect PDF**    | Encrypt with AES-256 and optionally restrict printing or copying          | PDF    |
-| **Unlock PDF**     | Remove protection with the document's password                            | PDF    |
-| **Watermark PDF**  | Stamp text or a logo, centered or tiled, with a live preview              | PDF    |
-| **Extract Images** | Pull out every embedded image, with JPEGs untouched and transparency kept | ZIP    |
+| **Protect PDF**    | Encrypt with AES-256 and optionally restrict printing or copying          | PDF / ZIP |
+| **Unlock PDF**     | Remove protection with the document's password                            | PDF       |
+| **Strip Metadata** | Remove author, timestamps, software info and hidden XMP metadata          | PDF / ZIP |
+| **Watermark PDF**  | Stamp text or a logo, centered or tiled, with a live preview              | PDF       |
+| **Sign PDF**       | Draw, type or upload a signature and place it visually on any page        | PDF       |
+| **Page Numbers**   | Stamp page numbers in the header or footer with custom format and ranges  | PDF / ZIP |
+| **OCR PDF**        | Turn scanned PDFs into searchable, selectable documents with OCRmyPDF     | PDF / ZIP |
+| **Extract Images** | Pull out every embedded image, with JPEGs untouched and transparency kept | ZIP       |
 
 Also included:
 
+- **Operation chaining:** continue directly from any completed PDF into the next tool without downloading and re-uploading.
+- **Batch mode:** drop multiple files into Compress, Rotate, Protect, Strip Metadata, Page Numbers, OCR, or Office to PDF to get a single ZIP.
 - **Live progress** over Server-Sent Events.
 - **A public REST API,** with no keys or accounts needed.
 - **Responsive UI** with light and dark themes.
@@ -123,12 +129,27 @@ Redis is both the Celery broker and the pub/sub channel for live progress, so AP
 
 ### Installation
 
+**Build locally:**
+
 ```bash
 git clone https://github.com/RithyBondeth/PDFFlow.git
 cd PDFFlow
 cp .env.example .env
 docker compose up --build
 ```
+
+**Or pull prebuilt multi-arch images from GHCR (no local build):**
+
+```bash
+git clone https://github.com/RithyBondeth/PDFFlow.git
+cd PDFFlow
+cp .env.example .env
+docker compose --env-file .env \
+  -f infrastructure/docker-compose.yml \
+  -f infrastructure/docker-compose.prebuilt.yml up -d
+```
+
+Set `PDFFLOW_IMAGE_TAG` in `.env` to pin a specific release tag (defaults to `latest`).
 
 Open [http://localhost:8080](http://localhost:8080). Interactive API docs are at [http://localhost:8080/docs](http://localhost:8080/docs).
 
@@ -181,9 +202,10 @@ cd frontend && npm test && npm run typecheck && npm run build
 | `POST` | `/api/upload`           | Upload one or more validated files                       |
 | `POST` | `/api/jobs/create`      | Queue an operation                                       |
 | `GET`  | `/api/jobs/{id}/events` | Follow progress over Server-Sent Events                  |
-| `GET`  | `/api/jobs/{id}/status` | Poll the job status                                      |
-| `GET`  | `/api/download/{id}`    | Download the completed result                            |
-| `GET`  | `/api/health`           | Check API, PostgreSQL and Redis health                   |
+| `GET`  | `/api/jobs/{id}/status`   | Poll the job status                                      |
+| `GET`  | `/api/download/{id}`      | Download the completed result                            |
+| `POST` | `/api/jobs/{id}/continue` | Promote a completed PDF result into a new upload         |
+| `GET`  | `/api/health`             | Check API, PostgreSQL and Redis health                   |
 
 Swagger UI is at `/docs`, ReDoc at `/redoc`, and the OpenAPI schema at `/openapi.json`.
 

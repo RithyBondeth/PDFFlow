@@ -61,6 +61,13 @@ jobs:
           docker compose
           --env-file .env.production.example
           -f infrastructure/docker-compose.yml
+          -f infrastructure/docker-compose.prebuilt.yml
+          -f infrastructure/docker-compose.prod.yml
+          config --quiet
+      - run: >-
+          docker compose
+          --env-file .env.production.example
+          -f infrastructure/docker-compose.yml
           -f infrastructure/docker-compose.prod.yml
           build
       - run: >-

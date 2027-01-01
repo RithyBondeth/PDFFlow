@@ -2,16 +2,14 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import ValidationError
 from app.db.session import get_db
 from app.models.file_record import FileRecord
-from app.schemas.job import FileOut, UploadResponse
-from app.services import operations, storage, validation
+from app.schemas.job import UploadResponse
+from app.services import storage, uploads, validation
 from app.services.rate_limit import limiter
 
 router = APIRouter(tags=["upload"])
@@ -57,25 +55,7 @@ async def upload(
             )
             stored_names.append(stored_name)
             stored_path = storage.resolve("uploads", stored_name)
-            page_count = None
-            encrypted = False
-            if kind.family == "pdf":
-                try:
-                    with stored_path.open("rb") as pdf:
-                        reader = PdfReader(pdf, strict=False)
-                        # Accepted, but its pages cannot be read without the
-                        # password, so it is flagged and routed to Unlock only.
-                        encrypted = reader.is_encrypted
-                        if not encrypted:
-                            page_count = len(reader.pages)
-                except (PdfReadError, OSError) as exc:
-                    raise ValidationError("This file is not a readable PDF.") from exc
-                if page_count == 0:
-                    raise ValidationError("This PDF has no pages.")
-            elif kind.family == "office":
-                validation.validate_office_document(stored_path, kind.extension)
-            elif kind.family == "image":
-                validation.validate_image(stored_path, kind.extension)
+            page_count, encrypted = uploads.inspect_stored_file(stored_path, kind)
             record = FileRecord(
                 original_name=validation.safe_display_name(upload_file.filename),
                 stored_name=stored_name,
@@ -97,38 +77,6 @@ async def upload(
     for record in saved:
         db.refresh(record)
 
-    families = [validation.family_of(record.mime_type) for record in saved]
-    # Only offer tools that can actually run on this many files of this kind.
-    available = [
-        op.as_dict()
-        for op in operations.CATALOG
-        if op.fits(families)
-        and all(record.encrypted == op.requires_encrypted for record in saved)
-        and (
-            op.key != "organize"
-            or all(
-                record.page_count is not None
-                and record.page_count <= operations.MAX_ORGANIZED_PAGES
-                for record in saved
-            )
-        )
-    ]
-
     logger.info("files_uploaded", extra={"count": len(saved)})
 
-    return UploadResponse(
-        files=[
-            FileOut(
-                id=record.id,
-                original_name=record.original_name,
-                size=record.size,
-                mime_type=record.mime_type,
-                family=validation.family_of(record.mime_type),
-                page_count=record.page_count,
-                encrypted=record.encrypted,
-                expires_at=record.expires_at,
-            )
-            for record in saved
-        ],
-        available_operations=available,
-    )
+    return uploads.build_upload_response(saved)

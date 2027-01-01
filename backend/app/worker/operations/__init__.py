@@ -52,8 +52,12 @@ def get_handler(key: str) -> Handler | None:
 from app.worker.operations import (  # noqa: E402,F401  (populates REGISTRY)
     extract_ops,
     image_ops,
+    metadata_ops,
+    ocr_ops,
     office_ops,
+    page_number_ops,
     pdf_ops,
     security_ops,
+    sign_ops,
     watermark_ops,
 )

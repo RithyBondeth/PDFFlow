@@ -27,8 +27,12 @@ const ICONS: Record<string, string> = {
   compress: 'i-lucide-minimize-2',
   organize: 'i-lucide-layout-grid',
   watermark: 'i-lucide-stamp',
+  sign: 'i-lucide-pen-tool',
+  page_numbers: 'i-lucide-hash',
   protect: 'i-lucide-lock',
   unlock: 'i-lucide-lock-open',
+  strip_metadata: 'i-lucide-eraser',
+  ocr: 'i-lucide-scan-text',
   extract_images: 'i-lucide-images',
   images_to_pdf: 'i-lucide-file-image',
   pdf_to_images: 'i-lucide-image-down',
@@ -45,10 +49,14 @@ const FAMILY_LABELS: Record<string, string> = {
 
 const details = computed(() => [
   props.operation.accepts.map((family) => FAMILY_LABELS[family] ?? family).join(' + '),
-  props.operation.multiFile
-    ? `${props.operation.minFiles > 1 ? `${props.operation.minFiles}+` : 'Multiple'} files`
-    : 'Single file',
-  `${props.operation.outputExtension.replace('.', '').toUpperCase()} output`,
+  props.operation.batch
+    ? 'Single or batch'
+    : props.operation.multiFile
+      ? `${props.operation.minFiles > 1 ? `${props.operation.minFiles}+` : 'Multiple'} files`
+      : 'Single file',
+  props.operation.batch
+    ? 'PDF / ZIP output'
+    : `${props.operation.outputExtension.replace('.', '').toUpperCase()} output`,
 ])
 </script>
 

@@ -32,6 +32,9 @@ class Operation:
     min_files: int = 1
     output_extension: str = ".pdf"
     implemented: bool = False
+    # True when a single-file tool also accepts multiple files and packs the
+    # results into a ZIP archive. File order does not shape batch output.
+    batch: bool = False
     # Password-protected PDFs can only go to tools that exist to handle them
     # (Unlock); every other tool needs a document it can read.
     requires_encrypted: bool = False
@@ -66,10 +69,12 @@ class Operation:
             "minFiles": self.min_files,
             "outputExtension": self.output_extension,
             "implemented": self.implemented,
+            "batch": self.batch,
             "requiresEncrypted": self.requires_encrypted,
             # Whether input order shapes the result (merge, images to PDF).
-            # Tools with family limits give each file a role instead.
-            "ordered": self.multi_file and self.family_limits is None,
+            # Tools with family limits give each file a role; batch tools run
+            # independently per file.
+            "ordered": self.multi_file and self.family_limits is None and not self.batch,
             "optionsSchema": self.options_schema,
         }
 
@@ -117,6 +122,8 @@ CATALOG: tuple[Operation, ...] = (
         description="Turn selected pages, or the whole document, by 90/180/270°.",
         category="organize",
         accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
         implemented=True,
         options_schema={
             "angle": {"type": "integer", "enum": [90, 180, 270]},
@@ -126,9 +133,11 @@ CATALOG: tuple[Operation, ...] = (
     Operation(
         key="compress",
         name="Compress PDF",
-        description="Shrink a PDF while keeping it readable.",
+        description="Shrink a PDF while keeping text selectable and readable.",
         category="optimize",
         accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
         implemented=True,
         options_schema={"level": {"type": "string", "enum": ["low", "medium", "high"]}},
     ),
@@ -175,11 +184,58 @@ CATALOG: tuple[Operation, ...] = (
         },
     ),
     Operation(
+        key="sign",
+        name="Sign PDF",
+        description="Draw, type or upload a signature and place it visually on any page.",
+        category="edit",
+        accepts=frozenset({"pdf"}),
+        implemented=True,
+        options_schema={
+            "page": {"type": "integer", "minimum": 1},
+            "x": {"type": "number", "minimum": 0, "maximum": 1},
+            "y": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0.05, "maximum": 0.85},
+            "signatureDataUrl": {"type": "string", "description": "Base64 PNG data URL."},
+        },
+    ),
+    Operation(
+        key="page_numbers",
+        name="Page Numbers",
+        description="Stamp page numbers in the header or footer of your document.",
+        category="edit",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
+        implemented=True,
+        options_schema={
+            "position": {
+                "type": "string",
+                "enum": [
+                    "bottom_center",
+                    "bottom_right",
+                    "bottom_left",
+                    "top_center",
+                    "top_right",
+                    "top_left",
+                ],
+            },
+            "format": {
+                "type": "string",
+                "enum": ["number", "page_of_total", "page_word_of_total"],
+            },
+            "fontSize": {"type": "integer", "enum": [9, 11, 14]},
+            "startAt": {"type": "integer", "minimum": 1, "maximum": 99999},
+            "pages": {"type": "string", "description": "Blank means every page."},
+        },
+    ),
+    Operation(
         key="protect",
         name="Protect PDF",
         description="Encrypt with a password and restrict printing or copying.",
         category="security",
         accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
         implemented=True,
         options_schema={
             "password": {
@@ -205,6 +261,35 @@ CATALOG: tuple[Operation, ...] = (
                 "minLength": 1,
                 "description": "The document's open or owner password. Never stored.",
             },
+        },
+    ),
+    Operation(
+        key="strip_metadata",
+        name="Strip Metadata",
+        description="Remove author, timestamps, software info and hidden XMP metadata.",
+        category="security",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
+        implemented=True,
+        options_schema={},
+    ),
+    Operation(
+        key="ocr",
+        name="OCR PDF",
+        description="Turn scanned PDFs into searchable, selectable documents.",
+        category="convert",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
+        implemented=True,
+        options_schema={
+            "language": {
+                "type": "string",
+                "enum": ["eng", "fra", "deu", "spa", "khm", "eng+khm"],
+            },
+            "mode": {"type": "string", "enum": ["skip_text", "force", "redo"]},
+            "deskew": {"type": "boolean", "default": True},
         },
     ),
     Operation(
@@ -259,6 +344,8 @@ CATALOG: tuple[Operation, ...] = (
         description="Convert DOCX, XLSX and PPTX using LibreOffice.",
         category="convert",
         accepts=frozenset({"office"}),
+        multi_file=True,
+        batch=True,
         implemented=True,
     ),
 )

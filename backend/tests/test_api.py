@@ -1103,3 +1103,378 @@ def test_extract_images_on_a_pdf_without_images_fails_clearly(client, pdf_bytes)
     job = client.get(f"/api/jobs/{created.json()['id']}").json()
     assert job["status"] == "failed"
     assert job["errorMessage"] == "No embedded images were found in these pages."
+
+
+# --- operation chaining ------------------------------------------------
+
+
+def test_continue_job_chains_two_pdf_operations_and_keeps_first_download(
+    client, pdf_bytes
+):
+    first_upload = upload(client, "report.pdf", pdf_bytes).json()
+    first_job = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "rotate",
+            "fileIds": [first_upload["files"][0]["id"]],
+            "options": {"angle": 90},
+        },
+    ).json()
+
+    promoted = client.post(f"/api/jobs/{first_job['id']}/continue")
+    assert promoted.status_code == 201
+    assert "x-ratelimit-limit" in promoted.headers
+    payload = promoted.json()
+    assert len(payload["files"]) == 1
+    promoted_file = payload["files"][0]
+    assert promoted_file["originalName"] == "report-rotated.pdf"
+    assert promoted_file["pageCount"] == 3
+    assert promoted_file["encrypted"] is False
+    assert "compress" in {op["key"] for op in payload["availableOperations"]}
+
+    second_job = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "compress",
+            "fileIds": [promoted_file["id"]],
+            "options": {"level": "low"},
+        },
+    ).json()
+    assert client.get(f"/api/jobs/{second_job['id']}").json()["status"] == "completed"
+
+    # Both the original intermediate result and the chained result remain downloadable.
+    assert client.get(f"/api/download/{first_job['id']}").status_code == 200
+    assert client.get(f"/api/download/{second_job['id']}").status_code == 200
+
+
+def test_continue_job_detects_encryption_after_protect_and_unlock(client, pdf_bytes):
+    uploaded = upload(client, "secret.pdf", pdf_bytes).json()
+    protected = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "protect",
+            "fileIds": [uploaded["files"][0]["id"]],
+            "options": {"password": "correct-horse-battery"},
+        },
+    ).json()
+
+    after_protect = client.post(f"/api/jobs/{protected['id']}/continue")
+    assert after_protect.status_code == 201
+    protected_payload = after_protect.json()
+    assert protected_payload["files"][0]["encrypted"] is True
+    assert protected_payload["files"][0]["pageCount"] is None
+    assert [op["key"] for op in protected_payload["availableOperations"]] == ["unlock"]
+
+    unlocked = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "unlock",
+            "fileIds": [protected_payload["files"][0]["id"]],
+            "options": {"password": "correct-horse-battery"},
+        },
+    ).json()
+    after_unlock = client.post(f"/api/jobs/{unlocked['id']}/continue")
+    assert after_unlock.status_code == 201
+    unlocked_payload = after_unlock.json()
+    assert unlocked_payload["files"][0]["encrypted"] is False
+    assert unlocked_payload["files"][0]["pageCount"] == 3
+    assert "compress" in {op["key"] for op in unlocked_payload["availableOperations"]}
+
+
+def test_continue_job_rejects_zip_outputs(client, pdf_bytes):
+    uploaded = upload(client, "report.pdf", pdf_bytes).json()
+    split_job = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "split",
+            "fileIds": [uploaded["files"][0]["id"]],
+            "options": {"mode": "every_page"},
+        },
+    ).json()
+
+    response = client.post(f"/api/jobs/{split_job['id']}/continue")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_continue_job_rejects_failed_and_missing_jobs(client, pdf_bytes):
+    uploaded = upload(client, "plain.pdf", pdf_bytes).json()
+    failed = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "extract_images",
+            "fileIds": [uploaded["files"][0]["id"]],
+            "options": {},
+        },
+    ).json()
+
+    conflict = client.post(f"/api/jobs/{failed['id']}/continue")
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "conflict"
+
+    missing = client.post(f"/api/jobs/{uuid.uuid4()}/continue")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "not_found"
+
+
+# --- strip metadata ----------------------------------------------------
+
+
+def test_strip_metadata_removes_info_and_xmp_streams(client):
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page()
+    doc.set_metadata(
+        {
+            "title": "Confidential Memo",
+            "author": "Alice Example",
+            "creator": "Secret App",
+            "keywords": "internal,draft",
+        }
+    )
+    doc.set_xml_metadata(
+        '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>'
+        '</x:xmpmeta><?xpacket end="w"?>'
+    )
+    raw = doc.tobytes()
+
+    body = upload(client, "Memo.pdf", raw).json()
+    assert "strip_metadata" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "strip_metadata",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Memo-clean.pdf"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    with fitz.open(stream=downloaded.content, filetype="pdf") as cleaned:
+        assert cleaned.page_count == 1
+        assert cleaned.get_xml_metadata() == ""
+        for key in ("title", "author", "creator", "keywords", "subject"):
+            assert not (cleaned.metadata or {}).get(key)
+
+
+# --- page numbers ------------------------------------------------------
+
+
+def test_page_numbers_stamps_selected_range_and_respects_rotation(client):
+    import fitz
+
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page()
+    doc[1].set_rotation(90)
+    raw = doc.tobytes()
+
+    body = upload(client, "Handbook.pdf", raw).json()
+    assert "page_numbers" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "page_numbers",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {
+                "position": "bottom_right",
+                "format": "page_word_of_total",
+                "fontSize": 11,
+                "startAt": 1,
+                "pages": "2-3",
+            },
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Handbook-numbered.pdf"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    with fitz.open(stream=downloaded.content, filetype="pdf") as numbered:
+        assert numbered.page_count == 3
+        assert "Page" not in numbered[0].get_text()
+        assert "Page 1 of 2" in numbered[1].get_text()
+        assert numbered[1].rotation == 90
+        assert "Page 2 of 2" in numbered[2].get_text()
+
+
+def test_page_numbers_rejects_invalid_options(client, pdf_bytes):
+    file_id = upload(client, "doc.pdf", pdf_bytes).json()["files"][0]["id"]
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "page_numbers",
+            "fileIds": [file_id],
+            "options": {"position": "middle", "startAt": 1},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "failed"
+    assert job["errorMessage"] == "Unsupported page numbering position."
+
+
+# --- sign pdf ----------------------------------------------------------
+
+
+def test_sign_pdf_stamps_png_signature_on_chosen_page(client, make_image):
+    import base64
+
+    import fitz
+
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page()
+    doc[1].set_rotation(90)
+
+    body = upload(client, "Agreement.pdf", doc.tobytes()).json()
+    assert "sign" in {op["key"] for op in body["availableOperations"]}
+
+    sig_png = make_image("PNG", (240, 80))
+    data_url = "data:image/png;base64," + base64.b64encode(sig_png).decode("ascii")
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "sign",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {
+                "page": 2,
+                "x": 0.6,
+                "y": 0.78,
+                "width": 0.25,
+                "signatureDataUrl": data_url,
+            },
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Agreement-signed.pdf"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    with fitz.open(stream=downloaded.content, filetype="pdf") as signed:
+        assert signed.page_count == 3
+        assert len(signed[0].get_images()) == 0
+        assert len(signed[1].get_images()) >= 1
+        assert signed[1].rotation == 90
+
+
+def test_sign_pdf_rejects_missing_signature(client, pdf_bytes):
+    file_id = upload(client, "Agreement.pdf", pdf_bytes).json()["files"][0]["id"]
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "sign",
+            "fileIds": [file_id],
+            "options": {"page": 1, "x": 0.5, "y": 0.5, "width": 0.25},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "failed"
+    assert job["errorMessage"] == "Draw, type or upload a signature first."
+
+
+# --- ocr pdf -----------------------------------------------------------
+
+
+def test_ocr_pdf_runs_isolated_ocrmypdf_and_returns_pdf(
+    client, pdf_bytes, monkeypatch: pytest.MonkeyPatch
+):
+    from subprocess import CompletedProcess
+
+    from app.worker.operations import ocr_ops
+
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        assert kwargs.get("shell", False) is False
+        Path(cmd[-1]).write_bytes(pdf_bytes)
+        return CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(ocr_ops.shutil, "which", lambda name: "/usr/bin/ocrmypdf")
+    monkeypatch.setattr(ocr_ops.subprocess, "run", fake_run)
+
+    body = upload(client, "Scan.pdf", pdf_bytes).json()
+    assert "ocr" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "ocr",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {"language": "eng+khm", "mode": "skip_text", "deskew": True},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Scan-ocr.pdf"
+    assert "--language" in seen_cmd and "eng+khm" in seen_cmd
+    assert "--skip-text" in seen_cmd and "--deskew" in seen_cmd
+    assert "Scan.pdf" not in " ".join(seen_cmd)
+
+
+def test_ocr_pdf_rejects_unsupported_language(client, pdf_bytes):
+    file_id = upload(client, "Scan.pdf", pdf_bytes).json()["files"][0]["id"]
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "ocr",
+            "fileIds": [file_id],
+            "options": {"language": "klingon"},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "failed"
+    assert job["errorMessage"] == "Unsupported OCR language."
+
+
+# --- batch mode --------------------------------------------------------
+
+
+def test_batch_mode_processes_multiple_pdfs_into_deduplicated_zip(client, pdf_bytes):
+    import zipfile
+    from io import BytesIO
+
+    res = client.post(
+        "/api/upload",
+        files=[
+            ("files", ("doc.pdf", pdf_bytes, "application/pdf")),
+            ("files", ("doc.pdf", pdf_bytes, "application/pdf")),
+        ],
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    available = {op["key"]: op for op in payload["availableOperations"]}
+    assert "strip_metadata" in available
+    assert available["strip_metadata"]["batch"] is True
+    assert available["strip_metadata"]["ordered"] is False
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "strip_metadata",
+            "fileIds": [f["id"] for f in payload["files"]],
+            "options": {},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "clean-pdfs.zip"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
+        assert archive.namelist() == ["doc-clean.pdf", "doc-clean-2.pdf"]
+        for member in archive.namelist():
+            assert archive.read(member).startswith(b"%PDF-")

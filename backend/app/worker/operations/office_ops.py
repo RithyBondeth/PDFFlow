@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.core.errors import ValidationError
 from app.worker.operations import OperationContext, OperationResult, register
+from app.worker.operations.batch import run_batch
 
 CONVERSION_TIMEOUT_SECONDS = 180
 
@@ -17,8 +18,7 @@ def _output_name(original_name: str) -> str:
     return f"{Path(original_name).stem or 'document'}.pdf"
 
 
-@register("office_to_pdf")
-def office_to_pdf(ctx: OperationContext) -> OperationResult:
+def _office_to_pdf_one(ctx: OperationContext) -> OperationResult:
     if len(ctx.inputs) != 1:
         raise ValidationError("Select one Office document to convert.")
 
@@ -94,4 +94,11 @@ def office_to_pdf(ctx: OperationContext) -> OperationResult:
         output,
         _output_name(ctx.original_names[0]),
         {"sourceFormat": source.suffix.removeprefix(".").upper()},
+    )
+
+
+@register("office_to_pdf")
+def office_to_pdf(ctx: OperationContext) -> OperationResult:
+    return run_batch(
+        ctx, _office_to_pdf_one, zip_stem="converted-pdfs", stage="converting"
     )

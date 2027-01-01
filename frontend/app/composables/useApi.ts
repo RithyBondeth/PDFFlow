@@ -72,6 +72,17 @@ export function useApi() {
     })
   }
 
+  async function fetchResultFile(id: string, filename: string): Promise<File | null> {
+    try {
+      const response = await fetch(`${publicBase}/download/${id}`)
+      if (!response.ok) return null
+      const blob = await response.blob()
+      return new File([blob], filename, { type: blob.type || 'application/pdf' })
+    } catch {
+      return null
+    }
+  }
+
   return {
     upload,
     operations: () => request<Operation[]>('/operations'),
@@ -81,6 +92,11 @@ export function useApi() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ operation, fileIds, options }),
       }),
+    continueJob: (id: string) =>
+      request<UploadResponse>(`/jobs/${id}/continue`, {
+        method: 'POST',
+      }),
+    fetchResultFile,
     getJob: (id: string) => request<Job>(`/jobs/${id}`),
     downloadUrl: (id: string) => `${publicBase}/download/${id}`,
     eventsUrl: (id: string) => `${publicBase}/jobs/${id}/events`,

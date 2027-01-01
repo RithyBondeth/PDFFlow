@@ -7,17 +7,23 @@ libraries with no shell-out, so no user input ever reaches a command line.
 
 from __future__ import annotations
 
+import io
+import logging
 import zipfile
 from pathlib import Path
 
 import fitz  # PyMuPDF
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 
 from app.core.errors import ValidationError
 from app.services.operations import organization_plan
 from app.worker.operations import OperationContext, OperationResult, register
+from app.worker.operations.batch import run_batch
 from app.worker.operations.pageranges import parse as parse_pages
+
+logger = logging.getLogger(__name__)
 
 
 def _open(path: Path) -> PdfReader:
@@ -74,8 +80,7 @@ def extract_pages(ctx: OperationContext) -> OperationResult:
     return OperationResult(output, name, {"pageCount": len(indices)})
 
 
-@register("rotate")
-def rotate(ctx: OperationContext) -> OperationResult:
+def _rotate_one(ctx: OperationContext) -> OperationResult:
     angle = ctx.options.get("angle", 90)
     if angle not in (90, 180, 270):
         raise ValidationError("Rotation must be 90, 180 or 270 degrees.")
@@ -95,6 +100,11 @@ def rotate(ctx: OperationContext) -> OperationResult:
         writer.write(fh)
     name = f"{_stem(ctx.original_names[0])}-rotated.pdf"
     return OperationResult(output, name, {"rotatedPages": len(targets), "angle": angle})
+
+
+@register("rotate")
+def rotate(ctx: OperationContext) -> OperationResult:
+    return run_batch(ctx, _rotate_one, zip_stem="rotated-pdfs", stage="writing")
 
 
 @register("organize")
@@ -165,17 +175,19 @@ def _explicit_groups(expression: str | None, page_count: int) -> list[list[int]]
     return groups
 
 
-# Rendering DPI and JPEG quality per level. "high" trades visible sharpness for
-# size; "low" is close to lossless for text documents.
+# Target DPI, JPEG quality, and minimum pixel count for in-place image
+# downsampling. Text, links, bookmarks and vector graphics are never rasterized.
 _COMPRESSION = {
-    "low": {"dpi": 150, "quality": 85},
-    "medium": {"dpi": 120, "quality": 70},
-    "high": {"dpi": 96, "quality": 55},
+    "low": {"max_dpi": 200, "quality": 85, "min_pixels": 400 * 400},
+    "medium": {"max_dpi": 150, "quality": 72, "min_pixels": 200 * 200},
+    "high": {"max_dpi": 100, "quality": 55, "min_pixels": 120 * 120},
 }
+# Skip tiny embedded images (icons, bullets, hairlines) that cost more to
+# re-encode than they could ever save.
+_MIN_IMAGE_BYTES = 8 * 1024
 
 
-@register("compress")
-def compress(ctx: OperationContext) -> OperationResult:
+def _compress_one(ctx: OperationContext) -> OperationResult:
     level = str(ctx.options.get("level", "medium")).lower()
     profile = _COMPRESSION.get(level)
     if profile is None:
@@ -189,8 +201,16 @@ def compress(ctx: OperationContext) -> OperationResult:
         if document.is_encrypted:
             raise ValidationError("This PDF is password protected. Unlock it first.")
 
-        # First pass: rewrite with object streams and deflate. For text-heavy
-        # documents this alone is often a large win and keeps text selectable.
+        recompressed = _recompress_images(document, profile, ctx)
+        ctx.progress(70, "optimizing")
+
+        try:
+            document.subset_fonts()
+        except Exception:
+            # Font subsetting is a best-effort win; quirky fonts should never
+            # fail a compression job.
+            logger.debug("compress_subset_fonts_skipped", exc_info=True)
+
         document.save(
             output,
             garbage=4,
@@ -199,16 +219,6 @@ def compress(ctx: OperationContext) -> OperationResult:
             deflate_fonts=True,
             clean=True,
         )
-        ctx.progress(60, "optimizing")
-
-        # Second pass, only if rewriting barely helped: re-encode the pages as
-        # images. This loses selectable text, so it is a fallback rather than
-        # the default path.
-        if output.stat().st_size > original_size * 0.9 and level != "low":
-            rasterized = _rasterize(document, ctx.workdir, profile)
-            if rasterized.stat().st_size < output.stat().st_size:
-                output.unlink(missing_ok=True)
-                rasterized.replace(output)
 
     ctx.progress(90, "finishing")
 
@@ -216,9 +226,11 @@ def compress(ctx: OperationContext) -> OperationResult:
     # than they went in, because rewriting adds structural overhead. Handing
     # the user a bigger file from a tool called "compress" is worse than
     # doing nothing, so keep the original in that case.
-    if output.stat().st_size >= original_size:
+    already_optimized = output.stat().st_size >= original_size
+    if already_optimized:
         output.unlink(missing_ok=True)
         output.write_bytes(source.read_bytes())
+        recompressed = 0
 
     final_size = output.stat().st_size
     saved = max(0.0, (1 - final_size / original_size) * 100) if original_size else 0.0
@@ -230,19 +242,115 @@ def compress(ctx: OperationContext) -> OperationResult:
             "originalSize": original_size,
             "compressedSize": final_size,
             "percentSaved": round(saved, 1),
-            "alreadyOptimized": final_size >= original_size,
+            "alreadyOptimized": already_optimized,
+            "imagesRecompressed": recompressed,
+            "textPreserved": True,
             "level": level,
         },
     )
 
 
-def _rasterize(document: fitz.Document, workdir: Path, profile: dict) -> Path:
-    target = workdir / "rasterized.pdf"
-    with fitz.open() as out:
-        for page in document:
-            pixmap = page.get_pixmap(dpi=profile["dpi"])
-            image = pixmap.tobytes("jpeg", jpg_quality=profile["quality"])
-            new_page = out.new_page(width=page.rect.width, height=page.rect.height)
-            new_page.insert_image(new_page.rect, stream=image)
-        out.save(target, garbage=4, deflate=True)
-    return target
+@register("compress")
+def compress(ctx: OperationContext) -> OperationResult:
+    return run_batch(ctx, _compress_one, zip_stem="compressed-pdfs", stage="optimizing")
+
+
+def _recompress_images(
+    document: fitz.Document, profile: dict, ctx: OperationContext
+) -> int:
+    """Downsample and recompress opaque embedded images in-place.
+
+    Measures each image xref's largest rendered bounding box across the whole
+    document so a reused image is never scaled down below its largest display
+    size. Images with alpha/soft masks are left untouched so transparent logos
+    never gain opaque backgrounds.
+    """
+    placements: dict[int, tuple[int, float, float]] = {}
+    for page_index, page in enumerate(document):
+        for info in page.get_image_info(xrefs=True):
+            xref = info.get("xref", 0)
+            if not isinstance(xref, int) or xref <= 0:
+                continue
+            bbox = info.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            width_pt = abs(float(bbox[2]) - float(bbox[0]))
+            height_pt = abs(float(bbox[3]) - float(bbox[1]))
+            if width_pt <= 0 or height_pt <= 0:
+                continue
+            prev = placements.get(xref)
+            if prev is None:
+                placements[xref] = (page_index, width_pt, height_pt)
+            else:
+                placements[xref] = (
+                    prev[0],
+                    max(prev[1], width_pt),
+                    max(prev[2], height_pt),
+                )
+
+    if not placements:
+        return 0
+
+    recompressed = 0
+    total = len(placements)
+    max_dpi = profile["max_dpi"]
+    quality = profile["quality"]
+    min_pixels = profile["min_pixels"]
+
+    for position, (xref, (page_index, width_pt, height_pt)) in enumerate(
+        placements.items(), start=1
+    ):
+        try:
+            extracted = document.extract_image(xref)
+        except Exception:
+            logger.debug("compress_extract_image_skipped", exc_info=True)
+            continue
+        if not extracted or extracted.get("smask", 0):
+            continue
+        raw = extracted.get("image")
+        if not raw or len(raw) < _MIN_IMAGE_BYTES:
+            continue
+
+        orig_w = int(extracted.get("width", 0))
+        orig_h = int(extracted.get("height", 0))
+        if orig_w <= 0 or orig_h <= 0 or orig_w * orig_h < min_pixels:
+            continue
+
+        target_w = max(1, round((width_pt / 72.0) * max_dpi))
+        target_h = max(1, round((height_pt / 72.0) * max_dpi))
+        new_w = min(orig_w, target_w)
+        new_h = min(orig_h, target_h)
+
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                if img.mode in ("RGBA", "LA") or (
+                    img.mode == "P" and "transparency" in img.info
+                ):
+                    continue
+                target_mode = "L" if img.mode == "L" else "RGB"
+                converted = img.convert(target_mode)
+                if new_w < orig_w or new_h < orig_h:
+                    converted.thumbnail((new_w, new_h), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                converted.save(
+                    buf,
+                    format="JPEG",
+                    quality=quality,
+                    optimize=True,
+                )
+                candidate = buf.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+
+        # Only replace when the re-encoded image saves meaningful bytes.
+        if len(candidate) < len(raw) * 0.92:
+            try:
+                document[page_index].replace_image(xref, stream=candidate)
+                recompressed += 1
+            except Exception:
+                logger.debug("compress_replace_image_skipped", exc_info=True)
+                continue
+
+        ctx.progress(20 + int(45 * position / total), "optimizing")
+
+    return recompressed
