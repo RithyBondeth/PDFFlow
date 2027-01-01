@@ -17,8 +17,10 @@ const STAGE_LABELS: Record<string, string> = {
   splitting: 'Splitting pages…',
   optimizing: 'Optimising…',
   cleaning: 'Stripping metadata…',
+  redacting: 'Redacting document…',
   stamping: 'Stamping pages…',
   converting: 'Converting…',
+  comparing: 'Comparing documents…',
   encrypting: 'Encrypting…',
   ocr: 'Running OCR…',
   writing: 'Generating result…',
@@ -61,6 +63,9 @@ export function useJobStream() {
   const label = computed(() => {
     if (isTerminal.value) {
       return STATUS_LABELS[state.status] ?? 'Finished'
+    }
+    if (state.stage?.startsWith('step ')) {
+      return `Running pipeline (${state.stage})…`
     }
     return STAGE_LABELS[state.stage ?? ''] ?? 'Working on your document…'
   })

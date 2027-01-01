@@ -58,12 +58,17 @@ There are no accounts, session cookies, analytics, or advertising trackers. Uplo
 | **Rotate PDF**     | Rotate the whole document or selected pages                               | PDF    |
 | **Organize Pages** | Reorder, rotate, duplicate and remove pages visually                      | PDF    |
 | **Compress PDF**   | Choose a compression level and compare file sizes                         | PDF    |
-| **Office to PDF**  | Convert DOCX, XLSX and PPTX with LibreOffice                              | PDF    |
-| **Images to PDF**  | Turn JPG, PNG and WEBP images into one PDF                                | PDF    |
+| **Office to PDF**   | Convert DOCX, XLSX and PPTX with LibreOffice                              | PDF / ZIP  |
+| **PDF to Word**     | Convert a PDF into an editable Word (.docx) document                      | DOCX / ZIP |
+| **PDF to Markdown** | Extract structured Markdown (.md) or plain text (.txt) for notes & LLMs   | MD / ZIP   |
+| **Compare PDF**     | Highlight text and visual differences between two PDFs side by side       | PDF        |
+| **Images to PDF**   | Turn JPG, PNG and WEBP images into one PDF                                | PDF        |
 | **PDF to Images**  | Render pages as PNG, JPEG or WEBP at 72, 150 or 300 DPI                   | ZIP    |
 | **Protect PDF**    | Encrypt with AES-256 and optionally restrict printing or copying          | PDF / ZIP |
 | **Unlock PDF**     | Remove protection with the document's password                            | PDF       |
 | **Strip Metadata** | Remove author, timestamps, software info and hidden XMP metadata          | PDF / ZIP |
+| **Redact PDF**     | Permanently destroy sensitive text, PII patterns, and drawn regions       | PDF       |
+| **Pipeline**       | Run one-click multi-step recipes or custom workflows in a single job      | PDF       |
 | **Watermark PDF**  | Stamp text or a logo, centered or tiled, with a live preview              | PDF       |
 | **Sign PDF**       | Draw, type or upload a signature and place it visually on any page        | PDF       |
 | **Page Numbers**   | Stamp page numbers in the header or footer with custom format and ranges  | PDF / ZIP |

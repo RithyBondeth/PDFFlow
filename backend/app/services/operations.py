@@ -30,6 +30,7 @@ class Operation:
     accepts: frozenset[str]
     multi_file: bool = False
     min_files: int = 1
+    max_files: int | None = None
     output_extension: str = ".pdf"
     implemented: bool = False
     # True when a single-file tool also accepts multiple files and packs the
@@ -49,6 +50,8 @@ class Operation:
             return False
         if len(families) < self.min_files:
             return False
+        if self.max_files is not None and len(families) > self.max_files:
+            return False
         if len(families) > 1 and not self.multi_file:
             return False
         if self.family_limits is not None:
@@ -67,11 +70,12 @@ class Operation:
             "accepts": sorted(self.accepts),
             "multiFile": self.multi_file,
             "minFiles": self.min_files,
+            "maxFiles": self.max_files,
             "outputExtension": self.output_extension,
             "implemented": self.implemented,
             "batch": self.batch,
             "requiresEncrypted": self.requires_encrypted,
-            # Whether input order shapes the result (merge, images to PDF).
+            # Whether input order shapes the result (merge, compare, images to PDF).
             # Tools with family limits give each file a role; batch tools run
             # independently per file.
             "ordered": self.multi_file and self.family_limits is None and not self.batch,
@@ -275,6 +279,62 @@ CATALOG: tuple[Operation, ...] = (
         options_schema={},
     ),
     Operation(
+        key="redact",
+        name="Redact PDF",
+        description=(
+            "Permanently destroy sensitive text and regions — not just black boxes."
+        ),
+        category="security",
+        accepts=frozenset({"pdf"}),
+        implemented=True,
+        options_schema={
+            "regions": {"type": "array", "maxItems": 200},
+            "patterns": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["email", "phone", "credit_card", "ssn"],
+                },
+            },
+            "terms": {"type": "array", "maxItems": 20},
+            "fillColor": {"type": "string", "enum": ["black", "white"]},
+        },
+    ),
+    Operation(
+        key="pipeline",
+        name="Pipeline",
+        description="Chain multiple PDF tools into a one-click multi-step workflow.",
+        category="organize",
+        accepts=frozenset({"pdf"}),
+        implemented=True,
+        options_schema={
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "required": ["operation"],
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": [
+                                "strip_metadata",
+                                "compress",
+                                "rotate",
+                                "page_numbers",
+                                "watermark",
+                                "ocr",
+                                "protect",
+                            ],
+                        },
+                        "options": {"type": "object"},
+                    },
+                },
+            }
+        },
+    ),
+    Operation(
         key="ocr",
         name="OCR PDF",
         description="Turn scanned PDFs into searchable, selectable documents.",
@@ -348,6 +408,54 @@ CATALOG: tuple[Operation, ...] = (
         batch=True,
         implemented=True,
     ),
+    Operation(
+        key="pdf_to_word",
+        name="PDF to Word",
+        description="Convert a PDF into an editable Word (.docx) document.",
+        category="convert",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
+        output_extension=".docx",
+        implemented=True,
+        options_schema={
+            "includeImages": {"type": "boolean", "default": True},
+            "pages": {"type": "string", "description": "Blank means every page."},
+        },
+    ),
+    Operation(
+        key="pdf_to_text",
+        name="PDF to Markdown",
+        description="Extract structured Markdown (.md) or plain text (.txt) from a PDF.",
+        category="convert",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        batch=True,
+        output_extension=".md",
+        implemented=True,
+        options_schema={
+            "format": {"type": "string", "enum": ["markdown", "text"]},
+            "includePageBreaks": {"type": "boolean", "default": True},
+            "pages": {"type": "string", "description": "Blank means every page."},
+        },
+    ),
+    Operation(
+        key="compare",
+        name="Compare PDF",
+        description=(
+            "Highlight text and visual differences between two PDF versions side by side."
+        ),
+        category="organize",
+        accepts=frozenset({"pdf"}),
+        multi_file=True,
+        min_files=2,
+        max_files=2,
+        output_extension=".pdf",
+        implemented=True,
+        options_schema={
+            "mode": {"type": "string", "enum": ["both", "text", "visual"]},
+        },
+    ),
 )
 
 BY_KEY: dict[str, Operation] = {op.key: op for op in CATALOG}
@@ -396,3 +504,65 @@ def organization_plan(value: object, page_count: int) -> list[dict[str, int]]:
             raise ValidationError("Page rotation must be 0, 90, 180 or 270 degrees.")
         plan.append({"source": source, "rotation": rotation})
     return plan
+
+
+MAX_PIPELINE_STEPS = 6
+PIPELINE_STEPS = frozenset(
+    {
+        "strip_metadata",
+        "compress",
+        "rotate",
+        "page_numbers",
+        "watermark",
+        "ocr",
+        "protect",
+    }
+)
+
+
+def pipeline_plan(
+    value: object, *, require_protect_password: bool = True
+) -> tuple[list[dict], dict[str, str]]:
+    """Validate and normalize a multi-step pipeline plan.
+
+    Returns ``(public_steps, step_passwords)`` so passwords on a final
+    ``protect`` step can be routed through ``job_secrets`` instead of being
+    persisted in ``jobs.options``.
+    """
+    if not isinstance(value, list) or not value:
+        raise ValidationError("Add at least one step to the pipeline.")
+    if len(value) > MAX_PIPELINE_STEPS:
+        raise ValidationError(
+            f"A pipeline can contain at most {MAX_PIPELINE_STEPS} steps."
+        )
+
+    public_steps: list[dict] = []
+    step_passwords: dict[str, str] = {}
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ValidationError("Each pipeline step must be an object.")
+        op_key = item.get("operation")
+        if not isinstance(op_key, str) or op_key not in PIPELINE_STEPS:
+            raise ValidationError("Unsupported pipeline step.")
+        if op_key == "protect" and index != len(value) - 1:
+            raise ValidationError("Protect PDF must be the last step in a pipeline.")
+
+        raw_options = item.get("options", {})
+        if not isinstance(raw_options, dict) or len(raw_options) > 32:
+            raise ValidationError("Invalid options for a pipeline step.")
+
+        public_opts = {k: v for k, v in raw_options.items() if k != "password"}
+        has_password = "password" in raw_options
+        if op_key == "protect":
+            if has_password:
+                step_passwords[str(index)] = document_password(
+                    raw_options.get("password")
+                )
+            elif require_protect_password:
+                raise ValidationError("Enter a password for the Protect PDF step.")
+        elif has_password:
+            raise ValidationError("Only Protect PDF takes a password.")
+
+        public_steps.append({"operation": op_key, "options": public_opts})
+
+    return public_steps, step_passwords

@@ -50,7 +50,14 @@ def process_job(self, job_id: str) -> dict:
         if handler is None:
             job_service.mark_failed(db, job, "This tool is not available.")
             return {"status": "failed"}
-        if job.operation in {"protect", "unlock"} and not secret:
+        needs_secret = job.operation in {"protect", "unlock"} or (
+            job.operation == "pipeline"
+            and any(
+                isinstance(step, dict) and step.get("operation") == "protect"
+                for step in (job.options or {}).get("steps", [])
+            )
+        )
+        if needs_secret and not secret:
             # The hand-off expired or was already used. Asking again is the
             # only option; the password was never kept anywhere else.
             job_service.mark_failed(

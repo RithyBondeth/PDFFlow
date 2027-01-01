@@ -32,11 +32,16 @@ const ICONS: Record<string, string> = {
   protect: 'i-lucide-lock',
   unlock: 'i-lucide-lock-open',
   strip_metadata: 'i-lucide-eraser',
+  redact: 'i-lucide-eye-off',
+  pipeline: 'i-lucide-workflow',
   ocr: 'i-lucide-scan-text',
   extract_images: 'i-lucide-images',
   images_to_pdf: 'i-lucide-file-image',
   pdf_to_images: 'i-lucide-image-down',
   office_to_pdf: 'i-lucide-file-type-2',
+  pdf_to_word: 'i-lucide-file-text',
+  pdf_to_text: 'i-lucide-file-code',
+  compare: 'i-lucide-git-compare-arrows',
 }
 
 const icon = computed(() => ICONS[props.operation.key] ?? 'i-lucide-wand-2')
@@ -47,16 +52,20 @@ const FAMILY_LABELS: Record<string, string> = {
   office: 'Office input',
 }
 
+const outputLabel = computed(() => props.operation.outputExtension.replace('.', '').toUpperCase())
+
 const details = computed(() => [
   props.operation.accepts.map((family) => FAMILY_LABELS[family] ?? family).join(' + '),
   props.operation.batch
     ? 'Single or batch'
-    : props.operation.multiFile
-      ? `${props.operation.minFiles > 1 ? `${props.operation.minFiles}+` : 'Multiple'} files`
-      : 'Single file',
+    : props.operation.maxFiles && props.operation.minFiles === props.operation.maxFiles
+      ? `${props.operation.minFiles} files`
+      : props.operation.multiFile
+        ? `${props.operation.minFiles > 1 ? `${props.operation.minFiles}+` : 'Multiple'} files`
+        : 'Single file',
   props.operation.batch
-    ? 'PDF / ZIP output'
-    : `${props.operation.outputExtension.replace('.', '').toUpperCase()} output`,
+    ? `${outputLabel.value} / ZIP output`
+    : `${outputLabel.value} output`,
 ])
 </script>
 

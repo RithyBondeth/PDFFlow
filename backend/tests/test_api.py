@@ -1478,3 +1478,268 @@ def test_batch_mode_processes_multiple_pdfs_into_deduplicated_zip(client, pdf_by
         assert archive.namelist() == ["doc-clean.pdf", "doc-clean-2.pdf"]
         for member in archive.namelist():
             assert archive.read(member).startswith(b"%PDF-")
+
+
+# --- permanent redaction -----------------------------------------------
+
+
+def test_redact_permanently_destroys_matched_text_and_manual_regions(client):
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(72, 100), "Contact: alice@example.com", fontsize=12)
+    page.insert_text(fitz.Point(72, 140), "Secret project: Project Apollo", fontsize=12)
+    page.insert_text(fitz.Point(72, 180), "Public line stays intact", fontsize=12)
+
+    body = upload(client, "Contract.pdf", doc.tobytes()).json()
+    assert "redact" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "redact",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {
+                "patterns": ["email"],
+                "terms": ["Project Apollo"],
+                "regions": [
+                    {"page": 1, "x": 0.1, "y": 0.10, "width": 0.2, "height": 0.03}
+                ],
+                "fillColor": "black",
+            },
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Contract-redacted.pdf"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    with fitz.open(stream=downloaded.content, filetype="pdf") as redacted:
+        text = redacted[0].get_text()
+        assert "alice@example.com" not in text
+        assert "Project Apollo" not in text
+        assert "Public line stays intact" in text
+
+
+def test_redact_requires_at_least_one_target(client, pdf_bytes):
+    file_id = upload(client, "Contract.pdf", pdf_bytes).json()["files"][0]["id"]
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "redact",
+            "fileIds": [file_id],
+            "options": {"regions": [], "patterns": [], "terms": []},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "failed"
+    assert "Draw at least one redaction box" in job["errorMessage"]
+
+
+# --- pipelines ---------------------------------------------------------
+
+
+def test_pipeline_runs_multi_step_workflow_with_secret_protect_last(client):
+    from io import BytesIO
+
+    import fitz
+    from pypdf import PdfReader
+
+    doc = fitz.open()
+    doc.new_page()
+    doc.new_page()
+    doc.set_metadata({"author": "Secret Author"})
+
+    body = upload(client, "Report.pdf", doc.tobytes()).json()
+    assert "pipeline" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "pipeline",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {
+                "steps": [
+                    {"operation": "strip_metadata", "options": {}},
+                    {
+                        "operation": "page_numbers",
+                        "options": {
+                            "position": "bottom_center",
+                            "format": "page_word_of_total",
+                        },
+                    },
+                    {
+                        "operation": "protect",
+                        "options": {"password": "pipeline-secret-pass"},
+                    },
+                ]
+            },
+        },
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+    job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Report-pipeline.pdf"
+
+    downloaded = client.get(f"/api/download/{job_id}")
+    assert downloaded.status_code == 200
+    reader = PdfReader(BytesIO(downloaded.content))
+    assert reader.is_encrypted
+    assert reader.decrypt("pipeline-secret-pass")
+    assert len(reader.pages) == 2
+    assert "Page 1 of 2" in (reader.pages[0].extract_text() or "")
+    assert not (reader.metadata or {}).get("/Author")
+
+
+def test_pipeline_rejects_protect_before_final_step(client, pdf_bytes):
+    file_id = upload(client, "Report.pdf", pdf_bytes).json()["files"][0]["id"]
+    response = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "pipeline",
+            "fileIds": [file_id],
+            "options": {
+                "steps": [
+                    {"operation": "protect", "options": {"password": "secret"}},
+                    {"operation": "compress", "options": {"level": "low"}},
+                ]
+            },
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == (
+        "Protect PDF must be the last step in a pipeline."
+    )
+
+
+# --- pdf to markdown / text --------------------------------------------
+
+
+def test_pdf_to_text_extracts_structured_markdown_and_plain_text(client):
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(72, 72), "Quarterly Report", fontsize=22)
+    page.insert_text(fitz.Point(72, 120), "Revenue grew strongly this year.", fontsize=11)
+    raw = doc.tobytes()
+
+    body = upload(client, "Q4.pdf", raw).json()
+    assert "pdf_to_text" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "pdf_to_text",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {"format": "markdown", "includePageBreaks": True},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Q4.md"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    assert "text/markdown" in downloaded.headers["content-type"]
+    md = downloaded.text
+    assert "# Quarterly Report" in md
+    assert "Revenue grew strongly this year." in md
+
+
+# --- pdf to word -------------------------------------------------------
+
+
+def test_pdf_to_word_produces_valid_docx_with_text(client):
+    from io import BytesIO
+
+    import fitz
+    from docx import Document as DocxDocument
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(72, 72), "Project Proposal", fontsize=20)
+    page.insert_text(fitz.Point(72, 120), "Editable body paragraph.", fontsize=11)
+
+    body = upload(client, "Proposal.pdf", doc.tobytes()).json()
+    assert "pdf_to_word" in {op["key"] for op in body["availableOperations"]}
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "pdf_to_word",
+            "fileIds": [body["files"][0]["id"]],
+            "options": {"includeImages": True},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "Proposal.docx"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    assert "wordprocessingml" in downloaded.headers["content-type"]
+    parsed = DocxDocument(BytesIO(downloaded.content))
+    full_text = "\n".join(p.text for p in parsed.paragraphs)
+    assert "Project Proposal" in full_text
+    assert "Editable body paragraph." in full_text
+
+
+# --- compare pdf -------------------------------------------------------
+
+
+def test_compare_pdf_builds_side_by_side_diff_and_rejects_three_files(client):
+    import fitz
+
+    d1 = fitz.open()
+    p1 = d1.new_page(width=595, height=842)
+    p1.insert_text(fitz.Point(72, 100), "The fee is $100 per month.", fontsize=12)
+
+    d2 = fitz.open()
+    p2 = d2.new_page(width=595, height=842)
+    p2.insert_text(fitz.Point(72, 100), "The fee is $150 per month.", fontsize=12)
+
+    res = client.post(
+        "/api/upload",
+        files=[
+            ("files", ("v1.pdf", d1.tobytes(), "application/pdf")),
+            ("files", ("v2.pdf", d2.tobytes(), "application/pdf")),
+        ],
+    )
+    payload = res.json()
+    available = {op["key"]: op for op in payload["availableOperations"]}
+    assert "compare" in available
+    assert available["compare"]["ordered"] is True
+
+    created = client.post(
+        "/api/jobs/create",
+        json={
+            "operation": "compare",
+            "fileIds": [f["id"] for f in payload["files"]],
+            "options": {"mode": "both"},
+        },
+    ).json()
+    job = client.get(f"/api/jobs/{created['id']}").json()
+    assert job["status"] == "completed", job["errorMessage"]
+    assert job["outputFilename"] == "v1-vs-v2-diff.pdf"
+
+    downloaded = client.get(f"/api/download/{created['id']}")
+    assert downloaded.status_code == 200
+    with fitz.open(stream=downloaded.content, filetype="pdf") as diff_pdf:
+        assert diff_pdf.page_count == 1
+        assert diff_pdf[0].rect.width > diff_pdf[0].rect.height
+        assert "Changed" in diff_pdf[0].get_text()
+
+    # Uploading 3 PDFs should not offer Compare PDF (maxFiles=2).
+    three = client.post(
+        "/api/upload",
+        files=[
+            ("files", ("a.pdf", d1.tobytes(), "application/pdf")),
+            ("files", ("b.pdf", d2.tobytes(), "application/pdf")),
+            ("files", ("c.pdf", d2.tobytes(), "application/pdf")),
+        ],
+    ).json()
+    assert "compare" not in {op["key"] for op in three["availableOperations"]}

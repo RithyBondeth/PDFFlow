@@ -81,6 +81,10 @@ def create_job(
         raise ValidationError(
             f"{operation.name} needs at least {operation.min_files} files."
         )
+    if operation.max_files is not None and len(file_ids) > operation.max_files:
+        raise ValidationError(
+            f"{operation.name} takes at most {operation.max_files} files."
+        )
 
     files = load_files(db, file_ids)
     if not operation.fits([validation.family_of(r.mime_type) for r in files]):
@@ -96,6 +100,13 @@ def create_job(
     options, secret = job_secrets.split(options)
     if operation.key in {"protect", "unlock"}:
         operations.document_password(secret.get("password"))
+    elif operation.key == "pipeline":
+        if secret:
+            raise ValidationError("Put passwords inside the Protect PDF pipeline step.")
+        public_steps, step_passwords = operations.pipeline_plan(options.get("steps"))
+        options = {"steps": public_steps}
+        if step_passwords:
+            secret = {"stepPasswords": step_passwords}
     elif secret:
         raise ValidationError("This tool does not take a password.")
 

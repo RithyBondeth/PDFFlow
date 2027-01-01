@@ -363,6 +363,74 @@ curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
   }'`,
       },
       {
+        label: 'Redact PDF',
+        language: 'bash',
+        code: `# Permanently removes text and pixels in drawn regions, regex patterns
+# (email | phone | credit_card | ssn), or exact terms. fillColor: black | white.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "redact",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "patterns": ["email", "ssn"], "terms": ["Acme Corp"], "fillColor": "black" }
+  }'`,
+      },
+      {
+        label: 'Pipeline',
+        language: 'bash',
+        code: `# Run 1-6 PDF operations in one job. If protect is included it must be last;
+# its password is handled via the same read-once secret hand-off and never stored.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "pipeline",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": {
+      "steps": [
+        { "operation": "strip_metadata", "options": {} },
+        { "operation": "compress", "options": { "level": "medium" } },
+        { "operation": "page_numbers", "options": { "position": "bottom_center" } }
+      ]
+    }
+  }'`,
+      },
+      {
+        label: 'PDF to Word',
+        language: 'bash',
+        code: `# Converts a PDF into an editable .docx (or ZIP when multiple fileIds are passed).
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "pdf_to_word",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "includeImages": true, "pages": "" }
+  }'`,
+      },
+      {
+        label: 'PDF to Markdown',
+        language: 'bash',
+        code: `# format: markdown (.md) | text (.txt). Pass multiple fileIds for batch ZIP output.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "pdf_to_text",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "format": "markdown", "includePageBreaks": true, "pages": "" }
+  }'`,
+      },
+      {
+        label: 'Compare PDF',
+        language: 'bash',
+        code: `# Upload exactly two PDFs (original first, revised second). mode: both | text | visual.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "compare",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77", "c9f0f895-fb98-4b91-9f2e-3a1d8c6b5e44"],
+    "options": { "mode": "both" }
+  }'`,
+      },
+      {
         label: 'Extract Images',
         language: 'bash',
         code: `# A ZIP with each embedded image once, named by the page it first appears on.
