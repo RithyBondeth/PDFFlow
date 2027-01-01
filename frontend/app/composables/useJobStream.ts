@@ -16,6 +16,11 @@ const STAGE_LABELS: Record<string, string> = {
   merging: 'Merging pages…',
   splitting: 'Splitting pages…',
   optimizing: 'Optimising…',
+  cleaning: 'Stripping metadata…',
+  stamping: 'Stamping pages…',
+  converting: 'Converting…',
+  encrypting: 'Encrypting…',
+  ocr: 'Running OCR…',
   writing: 'Generating result…',
   finishing: 'Almost done…',
 }
@@ -90,14 +95,21 @@ export function useJobStream() {
     }, 1500)
   }
 
-  function start(jobId: string) {
+  function reset() {
     stop()
     Object.assign(state, {
       status: 'pending',
       progress: 0,
       stage: 'queued',
       errorMessage: null,
+      outputFilename: null,
+      outputSize: null,
+      result: {},
     })
+  }
+
+  function start(jobId: string) {
+    reset()
 
     source = new EventSource(api.eventsUrl(jobId))
     for (const name of ['job_created', 'job_progress', 'job_completed', 'job_failed']) {
@@ -115,5 +127,5 @@ export function useJobStream() {
 
   onScopeDispose(stop)
 
-  return { state, label, isTerminal, start, stop }
+  return { state, label, isTerminal, start, stop, reset }
 }

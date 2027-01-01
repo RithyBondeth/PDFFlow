@@ -18,6 +18,7 @@ onMounted(() => {
 })
 
 const submitting = ref(false)
+const continuing = ref(false)
 const now = useTimestamp({ interval: 1000 })
 
 const timeLeft = computed(() => {
@@ -59,6 +60,14 @@ const canSubmit = computed(
     toolOptionsValid.value,
 )
 
+const canContinue = computed(() => {
+  if (job.state.status !== 'completed' || !workspace.jobId) return false
+  if (job.state.outputFilename) {
+    return job.state.outputFilename.toLowerCase().endsWith('.pdf')
+  }
+  return workspace.selectedOperation?.outputExtension === '.pdf'
+})
+
 async function run() {
   const operation = workspace.selectedOperation
   if (!operation) return
@@ -85,8 +94,37 @@ async function run() {
   }
 }
 
+async function continueWithResult() {
+  const currentJobId = workspace.jobId
+  if (!currentJobId || continuing.value) return
+
+  const previousName = workspace.selectedOperation?.name ?? 'Previous tool'
+  continuing.value = true
+  workspace.error = null
+  try {
+    const promoted = await api.continueJob(currentJobId)
+    const promotedFile = promoted.files[0]
+    // Fetch a browser-local copy so Organize Pages thumbnails and Watermark
+    // previews keep working on the chained document without extra server hops.
+    const localPreview = promotedFile
+      ? await api.fetchResultFile(currentJobId, promotedFile.originalName)
+      : null
+    job.reset()
+    workspace.continueWith(
+      promoted.files,
+      promoted.availableOperations,
+      previousName,
+      localPreview ? [localPreview] : [],
+    )
+  } catch (err) {
+    workspace.error = (err as Error).message
+  } finally {
+    continuing.value = false
+  }
+}
+
 function startOver() {
-  job.stop()
+  job.reset()
   workspace.reset()
   navigateTo('/')
 }
@@ -103,7 +141,12 @@ const heading = computed(() => {
 const savings = computed(() => {
   const result = job.state.result as Record<string, number | boolean>
   return typeof result.percentSaved === 'number'
-    ? (result as { percentSaved: number; originalSize: number; alreadyOptimized: boolean })
+    ? (result as {
+        percentSaved: number
+        originalSize: number
+        alreadyOptimized: boolean
+        imagesRecompressed?: number
+      })
     : null
 })
 
@@ -117,13 +160,46 @@ const rendered = computed(() => {
     ? (result as { imageCount: number; downscaledPages?: number; skippedSmall?: number })
     : null
 })
+
+const sanitized = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.removedFields === 'number'
+    ? (result as { removedFields: number; removedXmp?: boolean })
+    : null
+})
+
+const numbered = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.numberedPages === 'number'
+    ? (result as { numberedPages: number })
+    : null
+})
+
+const signed = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.signedPage === 'number'
+    ? (result as { signedPage: number })
+    : null
+})
+
+const batchResult = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return result.batch === true && typeof result.fileCount === 'number'
+    ? (result as { batch: true; fileCount: number })
+    : null
+})
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl px-5 py-10 sm:px-6 sm:py-12">
     <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <p class="eyebrow">Your session</p>
+        <p class="eyebrow">
+          <template v-if="workspace.chain.length">
+            Step {{ workspace.chain.length + 1 }} · {{ workspace.chain.join(' → ') }}
+          </template>
+          <template v-else>Your session</template>
+        </p>
         <h1
           class="font-display mt-3 text-3xl font-bold tracking-[-0.02em] text-ink sm:text-4xl"
         >
@@ -262,6 +338,10 @@ const rendered = computed(() => {
                   <template v-else-if="savings">
                     · {{ savings.percentSaved }}% smaller than
                     {{ formatBytes(savings.originalSize) }}
+                    <template v-if="savings.imagesRecompressed">
+                      · {{ savings.imagesRecompressed }}
+                      {{ savings.imagesRecompressed === 1 ? 'image' : 'images' }} optimised
+                    </template>
                   </template>
                   <template v-else-if="rendered">
                     · {{ rendered.imageCount }} {{ rendered.imageCount === 1 ? 'image' : 'images' }}
@@ -275,22 +355,61 @@ const rendered = computed(() => {
                       {{ rendered.skippedSmall === 1 ? 'image' : 'images' }} skipped
                     </template>
                   </template>
+                  <template v-else-if="sanitized">
+                    <template v-if="sanitized.removedFields === 0 && !sanitized.removedXmp">
+                      · already clean, no metadata found
+                    </template>
+                    <template v-else>
+                      <template v-if="sanitized.removedFields">
+                        · {{ sanitized.removedFields }} metadata
+                        {{ sanitized.removedFields === 1 ? 'field' : 'fields' }} removed
+                      </template>
+                      <template v-if="sanitized.removedXmp">
+                        · XMP stream removed
+                      </template>
+                    </template>
+                  </template>
+                  <template v-else-if="numbered">
+                    · {{ numbered.numberedPages }}
+                    {{ numbered.numberedPages === 1 ? 'page' : 'pages' }} numbered
+                  </template>
+                  <template v-else-if="signed">
+                    · signed on page {{ signed.signedPage }}
+                  </template>
+                  <template v-else-if="batchResult">
+                    · {{ batchResult.fileCount }} files processed in batch
+                  </template>
                 </p>
               </div>
             </div>
 
-            <UButton
-              :to="api.downloadUrl(workspace.jobId)"
-              external
-              download
-              size="xl"
-              color="primary"
-              block
-              icon="i-lucide-download"
-             
-            >
-              Download result
-            </UButton>
+            <div class="space-y-2.5">
+              <UButton
+                :to="api.downloadUrl(workspace.jobId)"
+                external
+                download
+                size="xl"
+                color="primary"
+                block
+                icon="i-lucide-download"
+              >
+                Download result
+              </UButton>
+
+              <UButton
+                v-if="canContinue"
+                size="lg"
+                color="neutral"
+                variant="outline"
+                block
+                :loading="continuing"
+                :disabled="continuing"
+                trailing-icon="i-lucide-arrow-right"
+                @click="continueWithResult"
+              >
+                Continue with this file
+              </UButton>
+            </div>
 
             <p class="text-center text-xs text-ink-faint">
               This link stops working in {{ timeLeft }}, when the file is deleted.

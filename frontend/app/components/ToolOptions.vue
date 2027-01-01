@@ -51,6 +51,31 @@ watch(
     else if (key === 'protect') options.value = { password: '', allowPrinting: true, allowCopying: true }
     else if (key === 'unlock') options.value = { password: '' }
     else if (key === 'extract_images') options.value = { format: 'original', skipSmall: true, pages: '' }
+    else if (key === 'page_numbers') {
+      options.value = {
+        position: 'bottom_center',
+        format: 'number',
+        fontSize: 11,
+        startAt: 1,
+        pages: '',
+      }
+    }
+    else if (key === 'sign') {
+      options.value = {
+        page: 1,
+        x: 0.62,
+        y: 0.80,
+        width: 0.26,
+        signatureDataUrl: '',
+      }
+    }
+    else if (key === 'ocr') {
+      options.value = {
+        language: 'eng',
+        mode: 'skip_text',
+        deskew: true,
+      }
+    }
     else if (key === 'watermark') {
       options.value = {
         // An image uploaded with the PDF can only mean an image watermark.
@@ -93,6 +118,60 @@ const WATERMARK_SIZES = [
   { value: 'large', label: 'Large' },
 ]
 
+const PAGE_NUMBER_POSITIONS = [
+  { value: 'top_left', label: 'Top left' },
+  { value: 'top_center', label: 'Top center' },
+  { value: 'top_right', label: 'Top right' },
+  { value: 'bottom_left', label: 'Bottom left' },
+  { value: 'bottom_center', label: 'Bottom center' },
+  { value: 'bottom_right', label: 'Bottom right' },
+]
+
+const PAGE_NUMBER_FORMATS = [
+  { value: 'number', label: '1, 2, 3', hint: 'Page number only' },
+  { value: 'page_of_total', label: '1 / 12', hint: 'Number and total' },
+  { value: 'page_word_of_total', label: 'Page 1 of 12', hint: 'Full label' },
+]
+
+const PAGE_NUMBER_SIZES = [
+  { value: 9, label: 'Small (9 pt)' },
+  { value: 11, label: 'Medium (11 pt)' },
+  { value: 14, label: 'Large (14 pt)' },
+]
+
+const OCR_LANGUAGES = [
+  { value: 'eng', label: 'English' },
+  { value: 'khm', label: 'Khmer' },
+  { value: 'eng+khm', label: 'English + Khmer' },
+  { value: 'fra', label: 'French' },
+  { value: 'deu', label: 'German' },
+  { value: 'spa', label: 'Spanish' },
+]
+
+const OCR_MODES = [
+  { value: 'skip_text', label: 'Scanned pages only', hint: 'Skips pages that already have selectable text' },
+  { value: 'redo', label: 'Refresh text layer', hint: 'Re-runs OCR while keeping original images' },
+  { value: 'force', label: 'Force every page', hint: 'Rasterizes and re-OCRs all pages' },
+]
+
+function patchOptions(patch: Record<string, unknown>) {
+  options.value = { ...options.value, ...patch }
+}
+
+const startAtProblem = computed(() => {
+  if (props.operation.key !== 'page_numbers') return null
+  const value = options.value.startAt
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 99999) {
+    return 'Enter a whole number between 1 and 99,999'
+  }
+  return null
+})
+
+function setStartAt(raw: string | number) {
+  const parsed = Number(raw)
+  set('startAt', Number.isFinite(parsed) ? Math.trunc(parsed) : raw)
+}
+
 // The confirmation lives only here. It is never part of `options`, so it is
 // never sent anywhere.
 const confirmPassword = ref('')
@@ -116,6 +195,11 @@ watchEffect(() => {
   if (key === 'protect') valid.value = password.value.length > 0 && confirmPassword.value === password.value
   else if (key === 'unlock') valid.value = password.value.length > 0
   else if (key === 'watermark') valid.value = watermarkTextProblem.value === null
+  else if (key === 'page_numbers') valid.value = startAtProblem.value === null
+  else if (key === 'sign') {
+    const sig = options.value.signatureDataUrl
+    valid.value = typeof sig === 'string' && sig.startsWith('data:image/png;base64,')
+  }
   else valid.value = true
 })
 
@@ -144,9 +228,9 @@ const RESOLUTIONS = [
 ]
 
 const COMPRESSION_LEVELS = [
-  { value: 'low', label: 'Low', hint: 'Best quality, smallest saving' },
-  { value: 'medium', label: 'Medium', hint: 'Recommended balance' },
-  { value: 'high', label: 'High', hint: 'Smallest file, softer images' },
+  { value: 'low', label: 'Low', hint: 'Best quality, keeps text crisp' },
+  { value: 'medium', label: 'Medium', hint: 'Recommended balance, text stays selectable' },
+  { value: 'high', label: 'High', hint: 'Smallest images, text stays selectable' },
 ]
 </script>
 
@@ -573,6 +657,149 @@ const COMPRESSION_LEVELS = [
         />
       </UFormField>
     </template>
+
+    <!-- Page numbers -->
+    <template v-else-if="operation.key === 'page_numbers'">
+      <UFormField label="Position">
+        <div class="grid grid-cols-3 gap-2">
+          <button
+            v-for="pos in PAGE_NUMBER_POSITIONS"
+            :key="pos.value"
+            type="button"
+            class="rounded-md border px-3 py-2.5 text-center text-sm font-medium transition-colors duration-200"
+            :class="options.position === pos.value
+              ? 'border-accent-500 bg-accent-500/10 text-ink'
+              : 'border-hairline text-ink-muted hover:border-hairline-strong hover:text-ink'"
+            @click="set('position', pos.value)"
+          >
+            {{ pos.label }}
+          </button>
+        </div>
+      </UFormField>
+
+      <UFormField label="Format">
+        <div class="grid gap-2 sm:grid-cols-3">
+          <button
+            v-for="fmt in PAGE_NUMBER_FORMATS"
+            :key="fmt.value"
+            type="button"
+            class="rounded-md border p-3 text-left transition-colors duration-200"
+            :class="options.format === fmt.value
+              ? 'border-accent-500 bg-accent-500/10'
+              : 'border-hairline hover:border-hairline-strong'"
+            @click="set('format', fmt.value)"
+          >
+            <span class="block font-medium text-ink">{{ fmt.label }}</span>
+            <span class="mt-0.5 block text-xs leading-snug text-ink-muted">{{ fmt.hint }}</span>
+          </button>
+        </div>
+      </UFormField>
+
+      <div class="grid gap-4 sm:grid-cols-2">
+        <UFormField label="Text size">
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="size in PAGE_NUMBER_SIZES"
+              :key="size.value"
+              type="button"
+              class="rounded-md border px-3 py-2 text-sm font-medium transition-colors duration-200"
+              :class="options.fontSize === size.value
+                ? 'border-accent-500 bg-accent-500/10 text-ink'
+                : 'border-hairline text-ink-muted hover:border-hairline-strong hover:text-ink'"
+              @click="set('fontSize', size.value)"
+            >
+              {{ size.label }}
+            </button>
+          </div>
+        </UFormField>
+
+        <UFormField
+          label="Start numbering at"
+          :error="startAtProblem ?? undefined"
+        >
+          <UInput
+            type="number"
+            min="1"
+            max="99999"
+            :model-value="String(options.startAt ?? 1)"
+            class="w-full sm:max-w-[140px]"
+            @update:model-value="setStartAt($event)"
+          />
+        </UFormField>
+      </div>
+
+      <UFormField label="Pages" hint="Leave blank to number every page (e.g. 2-10 to skip a cover)">
+        <UInput
+          :model-value="(options.pages as string) ?? ''"
+          placeholder="e.g. 2-10"
+          class="w-full sm:max-w-xs"
+          @update:model-value="set('pages', $event)"
+        />
+      </UFormField>
+    </template>
+
+    <!-- Sign PDF -->
+    <SignaturePlacer
+      v-else-if="operation.key === 'sign'"
+      :pdf="file ?? null"
+      :page-count="pageCount ?? 1"
+      :page="(options.page as number) ?? 1"
+      :x="(options.x as number) ?? 0.62"
+      :y="(options.y as number) ?? 0.80"
+      :width="(options.width as number) ?? 0.26"
+      :signature-data-url="(options.signatureDataUrl as string) ?? ''"
+      @update="patchOptions"
+    />
+
+    <!-- OCR PDF -->
+    <template v-else-if="operation.key === 'ocr'">
+      <UFormField label="Document language">
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="lang in OCR_LANGUAGES"
+            :key="lang.value"
+            type="button"
+            class="rounded-md border px-3 py-2 text-sm font-medium transition-colors duration-200"
+            :class="options.language === lang.value
+              ? 'border-accent-500 bg-accent-500/10 text-ink'
+              : 'border-hairline text-ink-muted hover:border-hairline-strong hover:text-ink'"
+            @click="set('language', lang.value)"
+          >
+            {{ lang.label }}
+          </button>
+        </div>
+      </UFormField>
+
+      <UFormField label="OCR mode">
+        <div class="grid gap-2 sm:grid-cols-3">
+          <button
+            v-for="ocrMode in OCR_MODES"
+            :key="ocrMode.value"
+            type="button"
+            class="rounded-md border p-3 text-left transition-colors duration-200"
+            :class="options.mode === ocrMode.value
+              ? 'border-accent-500 bg-accent-500/10'
+              : 'border-hairline hover:border-hairline-strong'"
+            @click="set('mode', ocrMode.value)"
+          >
+            <span class="block font-medium text-ink">{{ ocrMode.label }}</span>
+            <span class="mt-0.5 block text-xs leading-snug text-ink-muted">{{ ocrMode.hint }}</span>
+          </button>
+        </div>
+      </UFormField>
+
+      <UCheckbox
+        :model-value="options.deskew as boolean"
+        label="Deskew crooked scans"
+        description="Straightens slightly tilted scanned pages before recognizing text"
+        @update:model-value="set('deskew', $event === true)"
+      />
+    </template>
+
+    <!-- Strip metadata -->
+    <p v-else-if="operation.key === 'strip_metadata'" class="text-sm leading-relaxed text-ink-muted">
+      Removes author, creator, timestamps, hidden XMP metadata streams and incremental edit history. No options needed — just run it.
+    </p>
 
     <!-- Organize pages -->
     <PageOrganizer

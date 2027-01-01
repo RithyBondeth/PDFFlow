@@ -17,6 +17,7 @@ from pypdf.errors import DependencyError, PdfReadError
 from app.core.errors import ValidationError
 from app.services.operations import document_password
 from app.worker.operations import OperationContext, OperationResult, register
+from app.worker.operations.batch import run_batch
 from app.worker.operations.pdf_ops import _open, _stem
 
 _PRINT = UserAccessPermissions.PRINT | UserAccessPermissions.PRINT_TO_REPRESENTATION
@@ -30,8 +31,7 @@ def _flag(options: dict, key: str) -> bool:
     return value
 
 
-@register("protect")
-def protect(ctx: OperationContext) -> OperationResult:
+def _protect_one(ctx: OperationContext) -> OperationResult:
     password = document_password(ctx.options.get("password"))
     allow_printing = _flag(ctx.options, "allowPrinting")
     allow_copying = _flag(ctx.options, "allowCopying")
@@ -71,6 +71,11 @@ def protect(ctx: OperationContext) -> OperationResult:
             "allowCopying": allow_copying,
         },
     )
+
+
+@register("protect")
+def protect(ctx: OperationContext) -> OperationResult:
+    return run_batch(ctx, _protect_one, zip_stem="protected-pdfs", stage="encrypting")
 
 
 @register("unlock")

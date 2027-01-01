@@ -182,6 +182,72 @@ def test_compress_result_is_always_a_readable_pdf(tmp_path: Path, pdf_file: Path
     assert len(PdfReader(str(result.path)).pages) == 3
 
 
+def test_compress_downsamples_large_images_while_preserving_selectable_text(
+    tmp_path: Path,
+) -> None:
+    import io
+    import random
+
+    import fitz
+    from PIL import Image
+
+    # Deterministic noisy RGB image (1200x900) so PNG is large and JPEG
+    # downsampling yields a substantial, reliable size reduction.
+    rng = random.Random(42)
+    pixels = bytes(rng.getrandbits(8) for _ in range(1200 * 900 * 3))
+    photo = Image.frombytes("RGB", (1200, 900), pixels)
+    photo_buf = io.BytesIO()
+    photo.save(photo_buf, format="PNG")
+
+    source = tmp_path / "brochure.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(72, 72), "Selectable headline text", fontsize=16)
+    page.insert_image(fitz.Rect(72, 120, 272, 270), stream=photo_buf.getvalue())
+    doc.save(source)
+    doc.close()
+
+    result = get_handler("compress")(make_context(tmp_path, [source], level="high"))
+    meta = result.metadata
+
+    assert meta["textPreserved"] is True
+    assert meta["imagesRecompressed"] == 1
+    assert meta["alreadyOptimized"] is False
+    assert meta["compressedSize"] < meta["originalSize"] * 0.5
+
+    with fitz.open(result.path) as compressed:
+        assert "Selectable headline text" in compressed[0].get_text()
+
+
+def test_compress_preserves_transparent_images(tmp_path: Path) -> None:
+    import io
+    import random
+
+    import fitz
+    from PIL import Image
+
+    rng = random.Random(7)
+    pixels = bytes(rng.getrandbits(8) for _ in range(500 * 500 * 4))
+    rgba = Image.frombytes("RGBA", (500, 500), pixels)
+    buf = io.BytesIO()
+    rgba.save(buf, format="PNG")
+
+    source = tmp_path / "transparent.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(fitz.Rect(72, 72, 272, 272), stream=buf.getvalue())
+    doc.save(source)
+    doc.close()
+
+    result = get_handler("compress")(make_context(tmp_path, [source], level="high"))
+
+    # Alpha-masked images must not be converted to opaque JPEGs.
+    assert result.metadata["imagesRecompressed"] == 0
+    with fitz.open(result.path) as out:
+        images = out[0].get_images(full=True)
+        assert any(img[1] > 0 for img in images)  # smask xref still attached
+
+
 def test_office_to_pdf_uses_an_isolated_headless_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

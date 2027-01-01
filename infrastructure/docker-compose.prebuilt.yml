@@ -1,0 +1,35 @@
+# PDFFlow — prebuilt image overlay for self-hosting without local builds.
+#
+# Pulls multi-arch images published to GitHub Container Registry (GHCR) by
+# .github/workflows/publish-images.yml.
+#
+# Run from the repository root (HTTP only):
+#   docker compose --env-file .env \
+#     -f infrastructure/docker-compose.yml \
+#     -f infrastructure/docker-compose.prebuilt.yml up -d
+#
+# Or combine with the TLS production overlay:
+#   docker compose --env-file .env \
+#     -f infrastructure/docker-compose.yml \
+#     -f infrastructure/docker-compose.prebuilt.yml \
+#     -f infrastructure/docker-compose.prod.yml up -d
+#
+# Pin a release with PDFFLOW_IMAGE_TAG=1.0.0 in .env (defaults to latest).
+
+name: pdfflow
+
+services:
+  migrate:
+    image: ghcr.io/${PDFFLOW_IMAGE_OWNER:-rithybondeth}/pdfflow-api:${PDFFLOW_IMAGE_TAG:-latest}
+
+  api:
+    image: ghcr.io/${PDFFLOW_IMAGE_OWNER:-rithybondeth}/pdfflow-api:${PDFFLOW_IMAGE_TAG:-latest}
+
+  worker:
+    image: ghcr.io/${PDFFLOW_IMAGE_OWNER:-rithybondeth}/pdfflow-worker:${PDFFLOW_IMAGE_TAG:-latest}
+
+  beat:
+    image: ghcr.io/${PDFFLOW_IMAGE_OWNER:-rithybondeth}/pdfflow-worker:${PDFFLOW_IMAGE_TAG:-latest}
+
+  frontend:
+    image: ghcr.io/${PDFFLOW_IMAGE_OWNER:-rithybondeth}/pdfflow-frontend:${PDFFLOW_IMAGE_TAG:-latest}

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import get_db
-from app.schemas.job import JobCreate, JobOut, JobStatusOut
+from app.schemas.job import JobCreate, JobOut, JobStatusOut, UploadResponse
 from app.services import events, operations
 from app.services import jobs as job_service
 from app.services.rate_limit import limiter
@@ -41,6 +41,27 @@ def create_job(
     )
     celery_app.send_task("pdfflow.process_job", args=[str(job.id)], queue="pdf")
     return JobOut.model_validate(job)
+
+
+@router.post(
+    "/jobs/{job_id}/continue",
+    response_model=UploadResponse,
+    status_code=201,
+    summary="Promote a completed PDF result into a new upload for chaining",
+    responses={
+        409: {"description": "Job has not finished or failed"},
+        410: {"description": "Expired"},
+        422: {"description": "Result is not a PDF"},
+    },
+)
+@limiter.limit(settings.rate_limit_uploads)
+def continue_job(
+    request: Request,
+    response: Response,  # slowapi injects rate-limit headers into this
+    job_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> UploadResponse:
+    return job_service.continue_job(db, job_id)
 
 
 @router.get("/jobs/{job_id}", response_model=JobOut, summary="Full job record")

@@ -310,6 +310,59 @@ curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
   }'`,
       },
       {
+        label: 'Page Numbers',
+        language: 'bash',
+        code: `# position: bottom_center | bottom_right | bottom_left | top_center | top_right | top_left.
+# format: number | page_of_total | page_word_of_total. fontSize: 9 | 11 | 14.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "page_numbers",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "position": "bottom_center", "format": "page_word_of_total",
+                 "fontSize": 11, "startAt": 1, "pages": "2-10" }
+  }'`,
+      },
+      {
+        label: 'Strip Metadata',
+        language: 'bash',
+        code: `# Removes Info dictionary entries, XMP XML metadata and PieceInfo.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "strip_metadata",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": {}
+  }'`,
+      },
+      {
+        label: 'Sign PDF',
+        language: 'bash',
+        code: `# Coordinates x, y and width are fractions of the visible page (0..1).
+# signatureDataUrl is a base64 PNG data URL (up to 512 KB).
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "sign",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "page": 1, "x": 0.62, "y": 0.80, "width": 0.26,
+                 "signatureDataUrl": "data:image/png;base64,..." }
+  }'`,
+      },
+      {
+        label: 'OCR PDF',
+        language: 'bash',
+        code: `# language: eng | fra | deu | spa | khm | eng+khm.
+# mode: skip_text | redo | force. Pass multiple fileIds for batch ZIP output.
+curl -s -X POST ${EXAMPLE_HOST}/api/jobs/create \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "operation": "ocr",
+    "fileIds": ["8f14e45f-ea6c-4f2b-b2a1-2c9a6f1d3e77"],
+    "options": { "language": "eng", "mode": "skip_text", "deskew": true }
+  }'`,
+      },
+      {
         label: 'Extract Images',
         language: 'bash',
         code: `# A ZIP with each embedded image once, named by the page it first appears on.
@@ -473,6 +526,55 @@ for (const name of ['job_created', 'job_progress', 'job_completed', 'job_failed'
     samples: [
       { label: 'curl', language: 'bash', code: `# -OJ keeps the filename the server sends
 curl -OJ ${EXAMPLE_HOST}/api/download/b1946ac9-2492-4f6e-8b2c-7c1f0d55e3aa` },
+    ],
+  },
+  {
+    id: 'post-jobs-continue',
+    method: 'POST',
+    path: '/api/jobs/{jobId}/continue',
+    group: 'result',
+    summary: 'Continue with a completed PDF',
+    description:
+      'Promotes a completed PDF result into a fresh temporary upload so you can chain another tool without downloading and re-uploading. The original download link stays valid until its TTL expires, and the response has the same shape as `POST /api/upload`.',
+    rateLimit: '30 requests / minute',
+    pathParams: [{ name: 'jobId', type: 'uuid', description: 'A completed job whose output is a PDF.' }],
+    responds: { status: '201', description: 'Result promoted to a new file' },
+    returns: [
+      { name: 'files', type: 'File[]', description: 'A one-element array containing the promoted PDF, with a fresh id and TTL.' },
+      { name: 'availableOperations', type: 'Operation[]', description: 'The tools that can run on the promoted PDF (for example, `unlock` after `protect`).' },
+    ],
+    errors: [
+      '404 not_found',
+      '409 conflict — still processing, or the job failed',
+      '410 expired',
+      '422 validation_error — output is not a PDF',
+      '429 rate_limited',
+    ],
+    samples: [
+      {
+        label: 'curl',
+        language: 'bash',
+        code: `curl -s -X POST ${EXAMPLE_HOST}/api/jobs/b1946ac9-2492-4f6e-8b2c-7c1f0d55e3aa/continue`,
+      },
+      {
+        label: 'Response',
+        language: 'json',
+        code: `{
+  "files": [
+    {
+      "id": "c4f9b2a1-7e12-4b5a-9c3d-1f8e7d6c5b4a",
+      "originalName": "quarterly-report-compressed.pdf",
+      "size": 4120512,
+      "mimeType": "application/pdf",
+      "family": "pdf",
+      "pageCount": 18,
+      "encrypted": false,
+      "expiresAt": "2026-07-31T12:04:02Z"
+    }
+  ],
+  "availableOperations": [ ... ]
+}`,
+      },
     ],
   },
   {

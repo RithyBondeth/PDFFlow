@@ -149,4 +149,32 @@ describe('workspace store', () => {
     store.reset()
     expect(store.localFile('b')).toBeNull()
   })
+
+  it('continues with a promoted result, tracking the chain and clearing active job state', () => {
+    const store = useWorkspaceStore()
+    store.setUpload([file('a', 'doc.pdf')], [compress])
+    store.selectOperation(compress)
+    store.options = { level: 'high' }
+    store.jobId = 'job-1'
+    store.error = 'stale'
+
+    const preview = new File(['%PDF-'], 'doc-compressed.pdf')
+    store.continueWith([file('b', 'doc-compressed.pdf', 500)], [compress], 'Compress PDF', [preview])
+
+    expect(store.files.map((f) => f.id)).toEqual(['b'])
+    expect(store.localFile('b')).toBe(preview)
+    expect(store.localFile('a')).toBeNull()
+    expect(store.selectedOperation).toBeNull()
+    expect(store.options).toEqual({})
+    expect(store.jobId).toBeNull()
+    expect(store.error).toBeNull()
+    expect(store.chain).toEqual(['Compress PDF'])
+
+    store.continueWith([file('c', 'doc-rotated.pdf', 500)], [compress], 'Rotate PDF')
+    expect(store.chain).toEqual(['Compress PDF', 'Rotate PDF'])
+    expect(store.localFile('c')).toBeNull()
+
+    store.setUpload([file('d', 'fresh.pdf')], [compress])
+    expect(store.chain).toEqual([])
+  })
 })
