@@ -27,6 +27,7 @@ export interface Operation {
   accepts: FileFamily[]
   multiFile: boolean
   minFiles: number
+  maxFiles?: number | null
   outputExtension: string
   implemented: boolean
   /** True when the tool accepts multiple files and returns a ZIP in batch mode. */

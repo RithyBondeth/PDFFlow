@@ -87,6 +87,17 @@ async function run() {
       const { password: _sent, ...rest } = workspace.options
       workspace.options = rest
     }
+    if (Array.isArray(workspace.options.steps)) {
+      workspace.options = {
+        ...workspace.options,
+        steps: workspace.options.steps.map((step: Record<string, unknown>) => {
+          const opts = step.options as Record<string, unknown> | undefined
+          if (!opts || !('password' in opts)) return step
+          const { password: _sent, ...restOpts } = opts
+          return { ...step, options: restOpts }
+        }),
+      }
+    }
   } catch (err) {
     workspace.error = (err as Error).message
   } finally {
@@ -186,6 +197,32 @@ const batchResult = computed(() => {
   const result = job.state.result as Record<string, number | boolean>
   return result.batch === true && typeof result.fileCount === 'number'
     ? (result as { batch: true; fileCount: number })
+    : null
+})
+
+const redacted = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.redactions === 'number'
+    ? (result as { redactions: number; redactedPages?: number })
+    : null
+})
+
+const pipelined = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.stepCount === 'number'
+    ? (result as { stepCount: number })
+    : null
+})
+
+const compared = computed(() => {
+  const result = job.state.result as Record<string, number | boolean>
+  return typeof result.changedPages === 'number' && typeof result.totalPages === 'number'
+    ? (result as {
+        changedPages: number
+        totalPages: number
+        wordsAdded?: number
+        wordsRemoved?: number
+      })
     : null
 })
 </script>
@@ -378,6 +415,27 @@ const batchResult = computed(() => {
                   </template>
                   <template v-else-if="batchResult">
                     · {{ batchResult.fileCount }} files processed in batch
+                  </template>
+                  <template v-else-if="redacted">
+                    · {{ redacted.redactions }}
+                    {{ redacted.redactions === 1 ? 'redaction' : 'redactions' }} applied permanently
+                  </template>
+                  <template v-else-if="pipelined">
+                    · {{ pipelined.stepCount }} pipeline
+                    {{ pipelined.stepCount === 1 ? 'step' : 'steps' }} completed
+                  </template>
+                  <template v-else-if="compared">
+                    <template v-if="compared.changedPages === 0">
+                      · documents are identical across {{ compared.totalPages }}
+                      {{ compared.totalPages === 1 ? 'page' : 'pages' }}
+                    </template>
+                    <template v-else>
+                      · {{ compared.changedPages }} of {{ compared.totalPages }}
+                      {{ compared.totalPages === 1 ? 'page' : 'pages' }} changed
+                      <template v-if="compared.wordsAdded || compared.wordsRemoved">
+                        (+{{ compared.wordsAdded ?? 0 }} / -{{ compared.wordsRemoved ?? 0 }} words)
+                      </template>
+                    </template>
                   </template>
                 </p>
               </div>

@@ -18,6 +18,9 @@ _MEDIA_TYPES = {
     ".zip": "application/zip",
     ".png": "image/png",
     ".jpg": "image/jpeg",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
 

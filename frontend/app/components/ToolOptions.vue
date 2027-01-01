@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { PipelineStep } from '~/components/PipelineBuilder.vue'
+import type { RedactionRegion } from '~/components/RedactionEditor.vue'
 import type { FileFamily, Operation } from '~/types/api'
 import type { OrganizedPage } from '~/utils/pageOrganizer'
 import type {
@@ -75,6 +77,31 @@ watch(
         mode: 'skip_text',
         deskew: true,
       }
+    }
+    else if (key === 'redact') {
+      options.value = {
+        regions: [],
+        patterns: [],
+        terms: [],
+        fillColor: 'black',
+      }
+    }
+    else if (key === 'pipeline') {
+      options.value = {
+        steps: [
+          { operation: 'strip_metadata', options: {} },
+          { operation: 'compress', options: { level: 'medium' } },
+        ],
+      }
+    }
+    else if (key === 'pdf_to_word') {
+      options.value = { includeImages: true, pages: '' }
+    }
+    else if (key === 'pdf_to_text') {
+      options.value = { format: 'markdown', includePageBreaks: true, pages: '' }
+    }
+    else if (key === 'compare') {
+      options.value = { mode: 'both' }
     }
     else if (key === 'watermark') {
       options.value = {
@@ -199,6 +226,24 @@ watchEffect(() => {
   else if (key === 'sign') {
     const sig = options.value.signatureDataUrl
     valid.value = typeof sig === 'string' && sig.startsWith('data:image/png;base64,')
+  }
+  else if (key === 'redact') {
+    const regions = (options.value.regions as RedactionRegion[] | undefined) ?? []
+    const patterns = (options.value.patterns as string[] | undefined) ?? []
+    const terms = (options.value.terms as string[] | undefined) ?? []
+    valid.value = regions.length > 0 || patterns.length > 0 || terms.length > 0
+  }
+  else if (key === 'pipeline') {
+    const steps = (options.value.steps as PipelineStep[] | undefined) ?? []
+    valid.value = steps.length > 0 && steps.every((step) => {
+      if (step.operation === 'protect') {
+        return typeof step.options.password === 'string' && step.options.password.length > 0
+      }
+      if (step.operation === 'watermark') {
+        return typeof step.options.text === 'string' && step.options.text.trim().length > 0
+      }
+      return true
+    })
   }
   else valid.value = true
 })
@@ -794,6 +839,110 @@ const COMPRESSION_LEVELS = [
         description="Straightens slightly tilted scanned pages before recognizing text"
         @update:model-value="set('deskew', $event === true)"
       />
+    </template>
+
+    <!-- Redact PDF -->
+    <RedactionEditor
+      v-else-if="operation.key === 'redact'"
+      :pdf="file ?? null"
+      :page-count="pageCount ?? 1"
+      :regions="(options.regions as RedactionRegion[]) ?? []"
+      :patterns="(options.patterns as string[]) ?? []"
+      :terms="(options.terms as string[]) ?? []"
+      :fill-color="(options.fillColor as 'black' | 'white') ?? 'black'"
+      @update="patchOptions"
+    />
+
+    <!-- Pipeline -->
+    <PipelineBuilder
+      v-else-if="operation.key === 'pipeline'"
+      :steps="(options.steps as PipelineStep[]) ?? []"
+      @update:steps="set('steps', $event)"
+    />
+
+    <!-- PDF to Word -->
+    <template v-else-if="operation.key === 'pdf_to_word'">
+      <UCheckbox
+        :model-value="options.includeImages as boolean"
+        label="Include embedded images"
+        description="Preserves figures and photos inside the generated .docx file"
+        @update:model-value="set('includeImages', $event === true)"
+      />
+      <UFormField label="Pages" hint="Leave blank to convert every page">
+        <UInput
+          :model-value="(options.pages as string) ?? ''"
+          placeholder="e.g. 1-5"
+          class="w-full sm:max-w-xs"
+          @update:model-value="set('pages', $event)"
+        />
+      </UFormField>
+    </template>
+
+    <!-- PDF to Markdown / Text -->
+    <template v-else-if="operation.key === 'pdf_to_text'">
+      <UFormField label="Output format">
+        <div class="grid gap-2 sm:grid-cols-2">
+          <button
+            v-for="fmt in [
+              { value: 'markdown', label: 'Markdown (.md)', hint: 'Preserves headings, bold, italics and lists — ideal for LLMs & notes' },
+              { value: 'text', label: 'Plain text (.txt)', hint: 'Clean reading-order text without formatting' },
+            ]"
+            :key="fmt.value"
+            type="button"
+            class="rounded-md border p-3 text-left transition-colors duration-200"
+            :class="options.format === fmt.value
+              ? 'border-accent-500 bg-accent-500/10'
+              : 'border-hairline hover:border-hairline-strong'"
+            @click="set('format', fmt.value)"
+          >
+            <span class="block font-medium text-ink">{{ fmt.label }}</span>
+            <span class="mt-0.5 block text-xs leading-snug text-ink-muted">{{ fmt.hint }}</span>
+          </button>
+        </div>
+      </UFormField>
+      <UCheckbox
+        :model-value="options.includePageBreaks as boolean"
+        label="Include page separators"
+        description="Inserts page markers between pages in multi-page documents"
+        @update:model-value="set('includePageBreaks', $event === true)"
+      />
+      <UFormField label="Pages" hint="Leave blank to extract every page">
+        <UInput
+          :model-value="(options.pages as string) ?? ''"
+          placeholder="e.g. 1-5"
+          class="w-full sm:max-w-xs"
+          @update:model-value="set('pages', $event)"
+        />
+      </UFormField>
+    </template>
+
+    <!-- Compare PDF -->
+    <template v-else-if="operation.key === 'compare'">
+      <UFormField label="Comparison mode">
+        <div class="grid gap-2 sm:grid-cols-3">
+          <button
+            v-for="cmpMode in [
+              { value: 'both', label: 'Text + Visual', hint: 'Word highlights plus visual diff for scans & images' },
+              { value: 'text', label: 'Text only', hint: 'Fast word-level red/green diff highlights' },
+              { value: 'visual', label: 'Visual pixels', hint: 'Amber overlay on every visually changed pixel' },
+            ]"
+            :key="cmpMode.value"
+            type="button"
+            class="rounded-md border p-3 text-left transition-colors duration-200"
+            :class="options.mode === cmpMode.value
+              ? 'border-accent-500 bg-accent-500/10'
+              : 'border-hairline hover:border-hairline-strong'"
+            @click="set('mode', cmpMode.value)"
+          >
+            <span class="block font-medium text-ink">{{ cmpMode.label }}</span>
+            <span class="mt-0.5 block text-xs leading-snug text-ink-muted">{{ cmpMode.hint }}</span>
+          </button>
+        </div>
+      </UFormField>
+      <p class="flex items-start gap-2 text-xs leading-relaxed text-ink-muted">
+        <UIcon name="i-lucide-info" class="mt-0.5 size-3.5 shrink-0 text-accent-ink" />
+        File 1 is treated as the original and File 2 as the revised document. Drag files in the sidebar to swap them.
+      </p>
     </template>
 
     <!-- Strip metadata -->
